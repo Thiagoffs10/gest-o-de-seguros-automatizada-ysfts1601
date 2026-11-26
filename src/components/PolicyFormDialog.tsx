@@ -691,6 +691,9 @@ export function PolicyFormDialog({
 
   const handleStartDateChange = (value: string) => {
     set('start_date', value)
+    // Consórcio não tem data de fim: NUNCA preencher automaticamente ao
+    // digitar a data de início (evita data fabricada de +1 ano).
+    if (isConsorcio(value) || isConsorcio(form.tipo_de_seguro)) return
     if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
       const parts = value.split('-')
       const nextYear = parseInt(parts[0], 10) + 1

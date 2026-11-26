@@ -209,9 +209,22 @@ export function preparePolicyPayload(data: Partial<Policy> & Record<string, any>
     payload.start_date = todayLocalDate()
   }
 
+  // Data fim: quando o ramo é Consórcio (ou a apólice é marcada como não
+  // renovável) e a data vier vazia, salvamos SEM data fim — o prazo é o próprio
+  // parcelamento e a esteira de renovação não se aplica. NUNCA fabricamos
+  // hoje+365d por baixo dos panos. Demais ramos sem data recebem o fallback
+  // hoje+1 ano (comportamento mantido).
+  const isConsorcio = ['CONSÓRCIO', 'CONSORCIO'].includes(String(tipoSeguro || '').toUpperCase())
+  const isNaoRenovavel =
+    payload.nao_renovavel === true ||
+    ['CONSÓRCIO', 'CONSORCIO', 'VIAGEM', 'SAÚDE', 'SAUDE'].includes(
+      String(tipoSeguro || '').toUpperCase(),
+    )
   if (payload.end_date) {
     payload.end_date =
       formatDateForInput(payload.end_date) || toLocalDate(new Date(Date.now() + 365 * 86400000))
+  } else if (isConsorcio || isNaoRenovavel) {
+    payload.end_date = null
   } else {
     payload.end_date = toLocalDate(new Date(Date.now() + 365 * 86400000))
   }
