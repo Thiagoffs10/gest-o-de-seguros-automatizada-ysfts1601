@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-19T14:22:35.885Z",
+  "generatedAt": "2026-11-26T22:18:14.963Z",
   "collections": [
     {
       "name": "users",
@@ -542,6 +542,12 @@
           "required": false,
           "system": false,
           "collectionRef": "organizations"
+        },
+        {
+          "name": "nao_renovavel",
+          "type": "bool",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [
