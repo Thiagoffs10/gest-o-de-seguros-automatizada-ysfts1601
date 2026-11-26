@@ -75,6 +75,7 @@ const FIELD_LABELS: Record<string, string> = {
   start_date: 'Início Vigência',
   end_date: 'Fim Vigência',
   renewal_date: 'Data Renovação',
+  nao_renovavel: 'Não Renovável',
   status: 'Status',
   placa: 'Placa Veículo',
   chassi: 'Chassi Veículo',

@@ -1013,6 +1013,12 @@ export default function PolicyDetail() {
             <p className="text-xs text-slate-500">Tipo de Venda</p>
             <p className="font-semibold">{policy.tipo_de_venda || '-'}</p>
           </div>
+          {policy.nao_renovavel && (
+            <div>
+              <p className="text-xs text-slate-500">Renovação</p>
+              <p className="font-semibold">Não se aplica</p>
+            </div>
+          )}
           {(policy.tipo_de_seguro || '').toUpperCase() === 'AUTO' && (
             <>
               <div>

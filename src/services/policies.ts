@@ -666,8 +666,9 @@ export function prepareRenewalData(policy: Policy, endorsements?: Endorsement[])
 
 export const countActivePolicies = async () => {
   const today = todayLocalDate()
+  // Apólices sem data de fim (ex.: consórcio, sem renovação) também são ativas.
   const result = await pb.collection('policies').getList(1, 1, {
-    filter: `status = "Ativa" && end_date >= "${today}"`,
+    filter: `status = "Ativa" && (end_date >= "${today}" || end_date = "" || end_date = null)`,
   })
   return result.totalItems
 }

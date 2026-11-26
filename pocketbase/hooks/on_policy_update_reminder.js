@@ -1,5 +1,8 @@
 onRecordAfterUpdateSuccess((e) => {
   const record = e.record
+  if (record.getBool('nao_renovavel')) {
+    return e.next()
+  }
   const oldStatus = record.original().getString('status')
   const newStatus = record.getString('status')
 

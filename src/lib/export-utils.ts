@@ -143,7 +143,7 @@ export function exportPoliciesToCsv(policies: Policy[]) {
       p.status || '',
       p.start_date || '',
       p.end_date || '',
-      p.renewal_date || '',
+      p.nao_renovavel ? 'Não se aplica' : p.renewal_date || '',
     ]
   })
 

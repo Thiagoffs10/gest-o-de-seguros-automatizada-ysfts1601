@@ -32,6 +32,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
+import { Switch } from '@/components/ui/switch'
 import { TIPOS_DE_SEGURO, TIPOS_DE_VENDA } from '@/lib/constants'
 import { ImportarPropostaPdfModal } from '@/components/ImportarPropostaPdfModal'
 import { PropostaImportadaConferida } from '@/services/importacao/proposta-service'
@@ -94,6 +95,7 @@ const DEFAULT_FORM = {
   notes: '',
   start_date: todayLocalDate(),
   end_date: toLocalDate(new Date(Date.now() + 365 * 86400000)),
+  nao_renovavel: false,
   status: 'Ativa',
   previous_policy: '',
   modelo_comissao: '',
@@ -356,6 +358,9 @@ export function PolicyFormDialog({
     clientName?: string
   } | null>(null)
   const skipAuto = useRef(true)
+  // Lembra o ramo com que o diálogo abriu: o switch "Não renovável" só reage a
+  // TROCA de ramo, preservando o valor salvo ao reabrir uma apólice existente.
+  const ramoAberturaRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (open) {
@@ -374,6 +379,7 @@ export function PolicyFormDialog({
   useEffect(() => {
     if (!open) return
     skipAuto.current = true
+    ramoAberturaRef.current = null
     if (initialData) {
       const exp = initialData.expand as any
       const vBruto = initialData.valor_bruto != null ? Number(initialData.valor_bruto) : 0
@@ -434,7 +440,8 @@ export function PolicyFormDialog({
         valor_repasse: vRepasse,
         notes: initialData.notes || '',
         start_date: formatDateForInput(initialData.start_date) || DEFAULT_FORM.start_date,
-        end_date: formatDateForInput(initialData.end_date) || DEFAULT_FORM.end_date,
+        end_date: formatDateForInput(initialData.end_date) || '',
+        nao_renovavel: Boolean(initialData.nao_renovavel),
         status: initialData.status || 'Ativa',
         previous_policy: initialData.previous_policy || '',
         modelo_comissao: initialData.modelo_comissao || '',
@@ -586,6 +593,7 @@ export function PolicyFormDialog({
       parcelas: p.quantidadeParcelas || prev.parcelas,
       start_date: p.vigenciaInicio || prev.start_date,
       end_date: p.vigenciaFim || prev.end_date,
+      nao_renovavel: isRamoSemRenovacao(p.tipoSeguro || prev.tipo_de_seguro),
       previous_policy: conferida.renovacaoPolicyCorrespondente?.id || prev.previous_policy,
       notes: (() => {
         const partes: string[] = []
@@ -659,6 +667,28 @@ export function PolicyFormDialog({
     }
   }, [form.tipo_de_venda, form.valor_liquido, form.percentual_repasse])
 
+  // Ramos sem renovação (decisão do usuário): consórcio, viagem e saúde.
+  const isRamoSemRenovacao = (ramo: string) =>
+    ['CONSÓRCIO', 'CONSORCIO', 'VIAGEM', 'SAÚDE', 'SAUDE'].includes((ramo || '').toUpperCase())
+
+  const isConsorcio = (ramo: string) =>
+    ['CONSÓRCIO', 'CONSORCIO'].includes((ramo || '').toUpperCase())
+
+  // Auto-marca o switch "Não renovável" conforme o ramo escolhido
+  // (Consórcio/Viagem/Saúde = ligado; demais = desligado). O usuário pode
+  // religar/desligar manualmente depois — trocar o ramo volta ao automático.
+  // Na abertura do diálogo o valor salvo é preservado (só reage a TROCA de ramo).
+  useEffect(() => {
+    if (!open) {
+      ramoAberturaRef.current = ''
+      return
+    }
+    if (ramoAberturaRef.current === form.tipo_de_seguro) return
+    ramoAberturaRef.current = form.tipo_de_seguro
+    setForm((prev: any) => ({ ...prev, nao_renovavel: isRamoSemRenovacao(prev.tipo_de_seguro) }))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [form.tipo_de_seguro, open])
+
   const handleStartDateChange = (value: string) => {
     set('start_date', value)
     if (value && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -674,7 +704,10 @@ export function PolicyFormDialog({
     const errs: Record<string, string> = {}
     if (!form.client) errs.client = 'Selecione um cliente'
     if (!form.start_date) errs.start_date = 'Data de início é obrigatória'
-    if (!form.end_date) errs.end_date = 'Data de fim é obrigatória'
+    // Consórcio não tem data de fim: o prazo é o próprio parcelamento.
+    if (!form.end_date && !isConsorcio(form.tipo_de_seguro)) {
+      errs.end_date = 'Data de fim é obrigatória'
+    }
     if (form.tipo_de_venda === 'Parceiro' && !form.parceiro) {
       errs.parceiro = 'Selecione um parceiro'
     }
@@ -686,8 +719,10 @@ export function PolicyFormDialog({
     setValidationErrors({})
     setLoading(true)
     try {
-      const endDate = new Date(form.end_date + 'T00:00:00')
-      const renewalDate = toLocalDate(new Date(endDate.getTime() - 30 * 86400000))
+      // Apólice sem data de fim (ex.: consórcio): sem renewal_date, a esteira
+      // de renovação não se aplica a ela.
+      const endDate = form.end_date ? new Date(form.end_date + 'T00:00:00') : null
+      const renewalDate = endDate ? toLocalDate(new Date(endDate.getTime() - 30 * 86400000)) : null
 
       // Montar config de comissão personalizada se o usuário escolheu personalizar
       // Configuração de recebimento da comissão na apólice:
@@ -718,6 +753,8 @@ export function PolicyFormDialog({
       await onSubmit({
         ...form,
         comissao_personalizada: Boolean(form.comissao_personalizada),
+        nao_renovavel: Boolean(form.nao_renovavel),
+        end_date: form.end_date || null,
         renewal_date: renewalDate,
         comissao_personalizada_config: customConfigPayload,
       })
@@ -892,6 +929,26 @@ export function PolicyFormDialog({
                 )}
               </SelectContent>
             </Select>
+            <div className="flex items-center gap-2 mt-2 rounded-md border bg-slate-50 px-3 py-2">
+              <Switch
+                id="nao-renovavel"
+                checked={Boolean(form.nao_renovavel)}
+                onCheckedChange={(checked) => set('nao_renovavel', checked)}
+              />
+              <Label
+                htmlFor="nao-renovavel"
+                className="text-xs font-medium cursor-pointer select-none"
+              >
+                Não renovável — sem lembrete de renovação
+              </Label>
+              {Boolean(form.nao_renovavel) && (
+                <span className="ml-auto text-[10px] text-slate-400 hidden sm:inline">
+                  {isConsorcio(form.tipo_de_seguro)
+                    ? 'Consórcio não tem data de fim'
+                    : 'Ex.: Consórcio, Viagem, Saúde'}
+                </span>
+              )}
+            </div>
           </div>
 
           {(form.tipo_de_seguro || '').toUpperCase() === 'AUTO' && (
@@ -1403,14 +1460,22 @@ export function PolicyFormDialog({
               <FieldErr message={err('start_date') || validationErrors.start_date} />
             </div>
             <div>
-              <Label className="text-xs font-semibold">Data Fim *</Label>
+              <Label className="text-xs font-semibold">
+                Data Fim{isConsorcio(form.tipo_de_seguro) ? ' (opcional)' : ' *'}
+              </Label>
               <Input
                 type="date"
-                required
+                required={!isConsorcio(form.tipo_de_seguro)}
                 value={form.end_date}
                 onChange={(e) => set('end_date', e.target.value)}
               />
-              <FieldErr message={err('end_date') || validationErrors.end_date} />
+              {isConsorcio(form.tipo_de_seguro) && !form.end_date ? (
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  Consórcio não tem data de fim — o prazo é o parcelamento.
+                </p>
+              ) : (
+                <FieldErr message={err('end_date') || validationErrors.end_date} />
+              )}
             </div>
           </div>
 
@@ -1422,7 +1487,9 @@ export function PolicyFormDialog({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="Ativa">Ativa</SelectItem>
-                <SelectItem value="Renovação Pendente">Renovação Pendente</SelectItem>
+                {!form.nao_renovavel && (
+                  <SelectItem value="Renovação Pendente">Renovação Pendente</SelectItem>
+                )}
                 <SelectItem value="Vencida">Vencida</SelectItem>
                 <SelectItem value="Expirada">Expirada</SelectItem>
                 <SelectItem value="Cancelada">Cancelada</SelectItem>{' '}

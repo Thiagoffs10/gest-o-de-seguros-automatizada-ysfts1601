@@ -39,7 +39,9 @@ export default function Pipeline() {
       const future = new Date(now.getTime() + 30 * 86400000)
       const nowStr = now.toISOString().split('T')[0]
       const futureStr = future.toISOString().split('T')[0]
-      const filter = `status = "Renovação Pendente" || (status = "Ativa" && end_date >= "${nowStr}" && end_date <= "${futureStr}")`
+      // Apólices marcadas como "Não renovável" (consórcio, viagem, saúde)
+      // ficam fora do pipeline de renovações.
+      const filter = `(status = "Renovação Pendente" || (status = "Ativa" && end_date >= "${nowStr}" && end_date <= "${futureStr}")) && nao_renovavel != true`
       const data = await getPolicies(filter)
       setPolicies(data)
     } catch {
@@ -114,7 +116,9 @@ export default function Pipeline() {
                         {p.expand?.client?.name || 'Cliente'}
                       </p>
                       <p className="text-xs text-slate-400 mt-1">
-                        Renovação: {p.renewal_date ? formatDateDisplay(p.renewal_date) : '-'}
+                        {p.nao_renovavel
+                          ? 'Renovação: Não se aplica'
+                          : `Renovação: ${p.renewal_date ? formatDateDisplay(p.renewal_date) : '-'}`}
                       </p>
                       <div
                         className="flex items-center justify-between mt-2 pt-2 border-t"

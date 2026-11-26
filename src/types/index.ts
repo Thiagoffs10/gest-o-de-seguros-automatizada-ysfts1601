@@ -112,8 +112,9 @@ export interface Policy {
   ano_fabricacao?: number
   ano_modelo?: number
   start_date: string
-  end_date: string
+  end_date?: string
   renewal_date?: string
+  nao_renovavel?: boolean
   status: 'Ativa' | 'Vencida' | 'Expirada' | 'Cancelada' | 'Renovação Pendente'
   commission?: number
   commission_percent?: number

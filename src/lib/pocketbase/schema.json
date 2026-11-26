@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-26T22:18:14.963Z",
+  "generatedAt": "2026-11-26T22:28:53.644Z",
   "collections": [
     {
       "name": "users",
@@ -13,9 +13,9 @@
       },
       "fields": [
         {
-          "name": "name",
-          "type": "text",
-          "required": false,
+          "name": "end_date",
+          "type": "date",
+          "required": true,
           "system": false
         },
         {
@@ -246,7 +246,7 @@
         {
           "name": "end_date",
           "type": "date",
-          "required": true,
+          "required": false,
           "system": false
         },
         {

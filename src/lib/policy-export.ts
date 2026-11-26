@@ -104,7 +104,7 @@ export function exportPoliciesToXlsx(policies: Policy[]): void {
       fmtDate(p.end_date),
       daysUntil(p.end_date),
       p.previous_policy || '',
-      p.status === 'Renovação Pendente' ? 'Pendente' : 'Não',
+      p.nao_renovavel ? 'Não se aplica' : p.status === 'Renovação Pendente' ? 'Pendente' : 'Não',
       p.placa || '',
       p.chassi || '',
       p.modelo_veiculo || '',

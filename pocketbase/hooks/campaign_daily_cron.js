@@ -104,6 +104,10 @@ cronAdd('campaign_daily_pipeline', '0 9 * * *', () => {
             if (isAtiva) hasVida = true
           }
 
+          // Apólices "Não renovável" (consórcio, viagem, saúde) não entram
+          // como renovações próximas em campanhas.
+          if (p.getBool('nao_renovavel')) continue
+
           var endDateStr = p.getString('end_date') || p.getString('renewal_date') || ''
           if (endDateStr) {
             var rawDate = endDateStr.split('T')[0].split(' ')[0]

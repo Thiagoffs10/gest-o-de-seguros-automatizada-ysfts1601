@@ -1,5 +1,8 @@
 onRecordAfterCreateSuccess((e) => {
   const record = e.record
+  if (record.getBool('nao_renovavel')) {
+    return e.next()
+  }
   if (record.getString('status') !== 'Renovação Pendente') {
     return e.next()
   }

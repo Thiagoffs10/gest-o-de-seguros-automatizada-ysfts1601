@@ -128,6 +128,10 @@ routerAdd(
             if (isAtiva) hasVida = true
           }
 
+          // Apólices "Não renovável" (consórcio, viagem, saúde) não entram
+          // como renovações próximas em campanhas.
+          if (p.getBool('nao_renovavel')) continue
+
           // Checar renovações próximas (próximos 45 dias)
           var endDateStr = p.getString('end_date') || p.getString('renewal_date') || ''
           if (endDateStr) {
