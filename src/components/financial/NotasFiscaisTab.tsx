@@ -1,10 +1,12 @@
-import { Fragment, useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { Plus, Trash2, FileText, Table2, Receipt, Printer } from 'lucide-react'
+import { Fragment, useState, useCallback, useEffect, useMemo } from 'react'
+import { Plus, Trash2, FileText, Table2, Receipt, Printer, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Switch } from '@/components/ui/switch'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   Dialog,
   DialogContent,
@@ -101,13 +103,14 @@ function EmissorFormDialog({
   onOpenChange: (open: boolean) => void
   editing: NfEmissor | null
   onSubmit: (
-    payload: { nome: string; ramo: string; cnpj: string },
+    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean },
     editingId: string | null,
   ) => Promise<void>
 }) {
   const [nome, setNome] = useState('')
   const [ramo, setRamo] = useState('')
   const [cnpj, setCnpj] = useState('')
+  const [ativo, setAtivo] = useState(true)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -115,6 +118,7 @@ function EmissorFormDialog({
     setNome(editing?.nome || '')
     setRamo(editing?.ramo || '')
     setCnpj(maskCnpj(editing?.cnpj || ''))
+    setAtivo(editing ? editing.ativo !== false : true)
   }, [open, editing])
 
   const isValid = nome.trim().length > 0 && (cnpj === '' || cnpj.replace(/\D/g, '').length === 14)
@@ -125,7 +129,7 @@ function EmissorFormDialog({
     setSaving(true)
     try {
       await onSubmit(
-        { nome: nome.trim(), ramo: ramo.trim(), cnpj: cnpj.trim() },
+        { nome: nome.trim(), ramo: ramo.trim(), cnpj: cnpj.trim(), ativo },
         editing?.id ?? null,
       )
       onOpenChange(false)
@@ -176,6 +180,22 @@ function EmissorFormDialog({
               autoComplete="off"
             />
           </div>
+          <div className="flex items-center justify-between gap-4 rounded-md border border-slate-200 p-3">
+            <div>
+              <Label htmlFor="nf-emissor-ativo" className="cursor-pointer">
+                Ativo
+              </Label>
+              <p className="text-xs text-slate-500">
+                Inativo sai da grade, mas o histórico fica nos relatórios.
+              </p>
+            </div>
+            <Switch
+              id="nf-emissor-ativo"
+              checked={ativo}
+              onCheckedChange={(v) => setAtivo(v)}
+              aria-label="Emissor ativo"
+            />
+          </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancelar
@@ -222,9 +242,7 @@ export function NotasFiscaisTab() {
     setLoading(true)
     try {
       const [fechs, ems] = await Promise.all([getNfFechamentos(competencia), getNfEmissores()])
-      // Emissores inativos só aparecem se tiverem lançamento nesta competência.
-      const idsComLancamento = new Set(fechs.map((f) => f.emissor))
-      setEmissores(ems.filter((e) => e.ativo || idsComLancamento.has(e.id)))
+      setEmissores(ems)
       setFechamentos(fechs)
       setDraft({})
     } catch (err) {
@@ -248,9 +266,12 @@ export function NotasFiscaisTab() {
     return map
   }, [fechamentos])
 
-  const linhas: NfLinha[] = useMemo(
-    () =>
-      emissores.map((emissor) => {
+  const linhas: NfLinha[] = useMemo(() => {
+    // Grade = ativos + inativos COM lançamento na competência selecionada.
+    const idsComLancamento = new Set(fechamentos.map((f) => f.emissor))
+    return emissores
+      .filter((e) => e.ativo || idsComLancamento.has(e.id))
+      .map((emissor) => {
         const lancamento = fechamentoByEmissor.get(emissor.id) || null
         const d = draft[emissor.id] || {}
         return {
@@ -284,9 +305,8 @@ export function NotasFiscaisTab() {
           saiuImpressao: lancamento?.saiu_impressao ?? false,
           observacao: d.observacao !== undefined ? d.observacao : lancamento?.observacao || '',
         }
-      }),
-    [emissores, fechamentoByEmissor, draft],
-  )
+      })
+  }, [emissores, fechamentos, fechamentoByEmissor, draft])
 
   const visiveis = useMemo(() => {
     let base =
@@ -294,6 +314,10 @@ export function NotasFiscaisTab() {
     if (soPendentes) base = base.filter((l) => !l.saiuImpressao)
     return base
   }, [linhas, filtroEmissor, soPendentes])
+
+  // Inativos ficam na mesma página, numa seção recolhida, de onde podem ser reativados.
+  const emissoresInativos = useMemo(() => emissores.filter((e) => !e.ativo), [emissores])
+  const [inativosOpen, setInativosOpen] = useState(false)
 
   // Totais: SOMENTE linhas com lançamento (valores digitados) — não conta linha vazia.
   const totais = useMemo(() => {
@@ -419,8 +443,22 @@ export function NotasFiscaisTab() {
     }
   }
 
+  const handleReativarEmissor = async (emissor: NfEmissor) => {
+    try {
+      await updateNfEmissor(emissor.id, { ativo: true })
+      toast({ title: `${emissor.nome} reativado` })
+      await loadData()
+    } catch (err) {
+      toast({
+        title: 'Erro ao reativar emissor',
+        description: getErrorMessage(err),
+        variant: 'destructive',
+      })
+    }
+  }
+
   const handleSalvarEmissor = async (
-    payload: { nome: string; ramo: string; cnpj: string },
+    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean },
     editingId: string | null,
   ) => {
     try {
@@ -481,6 +519,8 @@ export function NotasFiscaisTab() {
       toast({ title: 'Competência inválida', variant: 'destructive' })
       return
     }
+    // Relatórios usam TODOS os emissores (ativos e inativos): loadData não filtra por
+    // ativo, então o histórico de um emissor desativado continua no PDF/Excel.
     const dados = {
       fechamentos: fechamentos,
       emissores: emissores,
@@ -515,8 +555,8 @@ export function NotasFiscaisTab() {
               </CardTitle>
             </div>
             <CardDescription className="text-xs text-slate-500 mt-1">
-              Preencha bruto, ISS e líquido direto na linha. Marque o quadradinho das notas que
-              SAÍRAM NA IMPRESSÃO — só as marcadas entram no PDF.
+              Preencha bruto, ISS e líquido direto na linha. O quadradinho antes do nome marca a
+              nota para o PDF da competência — só as marcadas entram.
             </CardDescription>
           </div>
           <Button
@@ -623,22 +663,21 @@ export function NotasFiscaisTab() {
                   <th className="p-3 text-right">Valor bruto</th>
                   <th className="p-3 text-right">ISS</th>
                   <th className="p-3 text-right">Valor líquido</th>
-                  <th className="p-3 text-center">Saiu na impressão</th>
                   <th className="p-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
                       Carregando…
                     </td>
                   </tr>
                 ) : visiveis.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
-                      Nenhum emissor cadastrado. Use “Novo emissor” para cadastrar quem emite a nota
-                      fiscal — depois é só preencher os valores direto na linha.
+                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
+                      Nenhum emissor nesta competência. Use “Novo emissor” para cadastrar quem emite
+                      a nota fiscal — depois é só preencher os valores direto na linha.
                     </td>
                   </tr>
                 ) : (
@@ -655,8 +694,22 @@ export function NotasFiscaisTab() {
                         }
                       >
                         <td className="p-2">
-                          <div className="font-semibold text-slate-900 leading-tight">
-                            {linha.emissor.nome}
+                          <div className="flex items-center gap-2">
+                            <Checkbox
+                              checked={linha.saiuImpressao}
+                              disabled={saving}
+                              onCheckedChange={() => handleToggleImpressao(linha)}
+                              title="Marcar como emitida"
+                              aria-label={`Marcar ${linha.emissor.nome} como emitida`}
+                            />
+                            <div className="font-semibold text-slate-900 leading-tight">
+                              {linha.emissor.nome}
+                            </div>
+                            {!linha.emissor.ativo && (
+                              <span className="text-[10px] uppercase text-slate-400 border border-slate-300 rounded px-1">
+                                inativo
+                              </span>
+                            )}
                           </div>
                           {linha.emissor.ramo && (
                             <div className="text-xs text-slate-500">{linha.emissor.ramo}</div>
@@ -749,21 +802,6 @@ export function NotasFiscaisTab() {
                             }}
                           />
                         </td>
-                        <td className="p-2 text-center">
-                          <div className="flex items-center justify-center gap-2">
-                            <Checkbox
-                              checked={linha.saiuImpressao}
-                              disabled={saving}
-                              onCheckedChange={() => handleToggleImpressao(linha)}
-                              aria-label={`Marcar ${linha.emissor.nome} como saiu na impressão`}
-                            />
-                            {temLancamento && linha.saiuImpressao && (
-                              <span className="text-[10px] text-green-700 font-semibold uppercase">
-                                Imprimir
-                              </span>
-                            )}
-                          </div>
-                        </td>
                         <td className="p-2 text-right">
                           <div className="flex justify-end gap-1 items-center">
                             {saving && (
@@ -817,7 +855,7 @@ export function NotasFiscaisTab() {
                       <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
-                      <td className="p-3" colSpan={3} />
+                      <td className="p-3" colSpan={2} />
                     </tr>
                   </Fragment>
                 )}
@@ -826,6 +864,82 @@ export function NotasFiscaisTab() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Emissores inativos: acessíveis na MESMA página, reativáveis. */}
+      {emissoresInativos.length > 0 && (
+        <Collapsible open={inativosOpen} onOpenChange={setInativosOpen}>
+          <Card className="border-slate-200 shadow-xs">
+            <CollapsibleTrigger asChild>
+              <button
+                type="button"
+                className="w-full flex items-center justify-between gap-2 p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg"
+                aria-expanded={inativosOpen}
+              >
+                <span className="text-sm font-semibold text-slate-700">
+                  Inativos ({emissoresInativos.length})
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-500 transition-transform ${inativosOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              <div className="px-4 pb-4">
+                <p className="text-xs text-slate-500 mb-3">
+                  Emissores desativados não aparecem na grade da competência — mas seus lançamentos
+                  antigos continuam nos relatórios PDF/Excel e nos totais.
+                </p>
+                <ul className="divide-y divide-slate-100 border rounded-md">
+                  {emissoresInativos.map((e) => (
+                    <li key={e.id} className="flex items-center justify-between gap-3 p-3">
+                      <div>
+                        <div className="font-medium text-slate-800 text-sm">{e.nome}</div>
+                        <div className="text-xs text-slate-500">
+                          {e.ramo || ''}
+                          {e.ramo && e.cnpj ? ' — ' : ''}
+                          {e.cnpj || ''}
+                        </div>
+                      </div>
+                      <div className="flex gap-2 shrink-0">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleReativarEmissor(e)}
+                        >
+                          Reativar
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0 text-slate-500 hover:text-slate-800"
+                          title="Editar emissor"
+                          aria-label={`Editar emissor ${e.nome}`}
+                          onClick={() => {
+                            setEditingEmissor(e)
+                            setEmissorFormOpen(true)
+                          }}
+                        >
+                          <FileText className="w-4 h-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0 text-red-600 hover:text-red-800"
+                          title="Excluir emissor"
+                          aria-label={`Excluir emissor ${e.nome}`}
+                          onClick={() => setDeleteEmissorId(e.id)}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </CollapsibleContent>
+          </Card>
+        </Collapsible>
+      )}
 
       <EmissorFormDialog
         open={emissorFormOpen}
