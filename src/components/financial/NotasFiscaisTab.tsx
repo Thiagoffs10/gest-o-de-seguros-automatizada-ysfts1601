@@ -1,4 +1,4 @@
-import { Fragment, useState, useCallback, useEffect, useMemo } from 'react'
+import { Fragment, useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Plus, Trash2, FileText, Table2, Receipt, Printer, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -47,7 +47,7 @@ import {
 } from '@/services/nf-emissores'
 import { getErrorMessage } from '@/lib/pocketbase/errors'
 import { useToast } from '@/hooks/use-toast'
-import { formatCurrency, formatCurrencyDisplay, parseCurrencyInput } from '@/lib/utils'
+import { formatCurrency, formatCurrencyDisplay } from '@/lib/utils'
 import { maskCnpj } from '@/lib/document-validators'
 import {
   exportNfFechamentoPDF,
@@ -91,6 +91,128 @@ function anosDisponiveis(): number[] {
 }
 
 const VAZIO = ''
+
+/**
+ * Valor monetário da grade para EXIBIÇÃO/EDIÇÃO: campo sem valor (ausente, 0
+ * ou inválido) aparece VAZIO — o "0,00" é só placeholder, nada para apagar.
+ * Valores gravados voltam no formato salvo ("R$ 8.844,37").
+ */
+function valorParaEdicao(v: number | string | undefined | null): string {
+  if (v === undefined || v === null || v === '') return ''
+  const num = typeof v === 'number' ? v : Number(String(v).replace(',', '.'))
+  if (!isFinite(num) || num === 0) return ''
+  return formatCurrencyDisplay(num)
+}
+
+/**
+ * Parser do campo de valor da grade — o INVERSO do formatarValorDigitando.
+ * Aceita "R$ 8.844,37", "8.844,37", "8444,37" e dígitos soltos; SEM vírgula os
+ * dígitos são reais inteiros ("55" → 55,00) — é assim que o usuário digita.
+ */
+function parseValorDigitado(s: string): number {
+  if (!s) return 0
+  const t = s.replace(/[^\d,.-]/g, '')
+  if (!t) return 0
+  if (t.includes(',')) {
+    const n = Number(t.replace(/\./g, '').replace(',', '.'))
+    return isFinite(n) ? Math.round(n * 100) / 100 : 0
+  }
+  const n = Number(t.replace(/\./g, ''))
+  return isFinite(n) ? n : 0
+}
+
+/**
+ * Formata ENQUANTO DIGITA: só dígitos e uma vírgula (decimais), sem zeros à
+ * esquerda — digitar "55" num campo vazio/zerado vira "55" (R$ 55,00), nunca
+ * "0,0055". Com vírgula, aceita até 2 decimais ("8.844,3"). O "R$" entra no
+ * onBlur, no formato salvo.
+ */
+function formatarValorDigitando(s: string): string {
+  const t = s.replace(/[^\d,]/g, '')
+  const virgulaIdx = t.indexOf(',')
+  const agrupar = (int: string) => int.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  if (virgulaIdx >= 0) {
+    const int =
+      t
+        .slice(0, virgulaIdx)
+        .replace(/\./g, '')
+        .replace(/^0+(?=\d)/, '') || '0'
+    const dec = t
+      .slice(virgulaIdx + 1)
+      .replace(/,/g, '')
+      .slice(0, 2)
+    return dec !== '' ? `${agrupar(int)},${dec}` : `${agrupar(int)},`
+  }
+  const digits = t.replace(/\./g, '').replace(/^0+(?=\d)/, '')
+  if (!digits) return ''
+  return agrupar(digits)
+}
+
+/**
+ * Input monetário da grade (Valor Bruto / ISS / Valor Líquido).
+ * - Campo sem valor aparece EM BRANCO (placeholder "0,00" apenas visual);
+ * - Ao receber foco — por clique OU pela navegação por teclado (Tab/Enter/
+ *   setas via alvo.focus()) — seleciona o conteúdo TODO: digitar já substitui,
+ *   sem precisar apagar zeros;
+ * - Digitação não acumula zeros à esquerda ("55" fica R$ 55,00, nunca 0,0055).
+ * O onBlur normaliza o digitado para o formato salvo ("R$ 55,00") e continua
+ * devolvendo o valor pelo onChange — o salvamento em si é quem chama (pai).
+ */
+function NfValorInput({
+  id,
+  value,
+  className,
+  onChange,
+  onBlur,
+  onKeyDown,
+  disabled,
+  'aria-label': ariaLabel,
+}: {
+  id: string
+  value: string
+  className?: string
+  onChange: (v: string) => void
+  onBlur: () => void
+  onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
+  disabled?: boolean
+  'aria-label': string
+}) {
+  const ref = useRef<HTMLInputElement>(null)
+  // Clique simples (sem arraste) mantém a seleção feita no foco — o mouseup
+  // do navegador colapsaria a seleção para o cursor. Arrastar para selecionar
+  // parte do valor continua funcionando.
+  const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null)
+  const selecionarTudo = () => requestAnimationFrame(() => ref.current?.select())
+  return (
+    <Input
+      ref={ref}
+      id={id}
+      inputMode="decimal"
+      autoComplete="off"
+      className={className}
+      placeholder="0,00"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      value={value}
+      onChange={(e) => onChange(formatarValorDigitando(e.target.value))}
+      onFocus={selecionarTudo}
+      onMouseDown={(e) => {
+        mouseDownPosRef.current = { x: e.clientX, y: e.clientY }
+      }}
+      onMouseUp={(e) => {
+        const p = mouseDownPosRef.current
+        if (p && Math.abs(p.x - e.clientX) < 3 && Math.abs(p.y - e.clientY) < 3) selecionarTudo()
+      }}
+      onBlur={() => {
+        const parsed = parseValorDigitado(value)
+        const canon = parsed === 0 ? '' : formatCurrencyDisplay(parsed)
+        if (canon !== value) onChange(canon)
+        onBlur()
+      }}
+      onKeyDown={onKeyDown}
+    />
+  )
+}
 
 /** Ordem lógica de tabulação dentro de uma linha da grade. */
 const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido'] as const
@@ -306,24 +428,9 @@ export function NotasFiscaisTab() {
         return {
           emissor,
           lancamento,
-          bruto:
-            d.bruto !== undefined
-              ? d.bruto
-              : lancamento
-                ? formatCurrencyDisplay(lancamento.valor_bruto)
-                : VAZIO,
-          iss:
-            d.iss !== undefined
-              ? d.iss
-              : lancamento
-                ? formatCurrencyDisplay(lancamento.valor_iss)
-                : VAZIO,
-          liquido:
-            d.liquido !== undefined
-              ? d.liquido
-              : lancamento
-                ? formatCurrencyDisplay(lancamento.valor_liquido)
-                : VAZIO,
+          bruto: d.bruto !== undefined ? d.bruto : valorParaEdicao(lancamento?.valor_bruto),
+          iss: d.iss !== undefined ? d.iss : valorParaEdicao(lancamento?.valor_iss),
+          liquido: d.liquido !== undefined ? d.liquido : valorParaEdicao(lancamento?.valor_liquido),
           numeroNf: d.numeroNf !== undefined ? d.numeroNf : lancamento?.numero_nf || '',
           dataEmissao:
             d.dataEmissao !== undefined
@@ -454,9 +561,9 @@ export function NotasFiscaisTab() {
 
   /** Salva (upsert) a linha: cria o lançamento se ainda não existir. */
   const handleSalvarLinha = async (linha: NfLinha) => {
-    const bruto = parseCurrencyInput(linha.bruto)
-    const iss = parseCurrencyInput(linha.iss)
-    const liquido = parseCurrencyInput(linha.liquido)
+    const bruto = parseValorDigitado(linha.bruto)
+    const iss = parseValorDigitado(linha.iss)
+    const liquido = parseValorDigitado(linha.liquido)
     const temValores = bruto > 0 || iss > 0 || liquido > 0
     const temMetadados =
       linha.numeroNf.trim() !== '' || linha.dataEmissao !== '' || linha.observacao.trim() !== ''
@@ -523,9 +630,9 @@ export function NotasFiscaisTab() {
       const base = {
         emissor: linha.emissor.id,
         competencia,
-        valor_bruto: parseCurrencyInput(linha.bruto),
-        valor_iss: parseCurrencyInput(linha.iss),
-        valor_liquido: parseCurrencyInput(linha.liquido),
+        valor_bruto: parseValorDigitado(linha.bruto),
+        valor_iss: parseValorDigitado(linha.iss),
+        valor_liquido: parseValorDigitado(linha.liquido),
         numero_nf: linha.numeroNf.trim(),
         data_emissao_nf: linha.dataEmissao || null,
         saiu_impressao: novoEstado,
@@ -878,44 +985,34 @@ export function NotasFiscaisTab() {
                           />
                         </td>
                         <td className="p-2 text-right">
-                          <Input
+                          <NfValorInput
                             id={idCampoNf(linha.emissor.id, 'bruto')}
-                            inputMode="decimal"
                             className="h-8 w-[110px] text-right ml-auto"
                             aria-label={`Valor bruto de ${linha.emissor.nome}`}
-                            placeholder="0,00"
                             value={linha.bruto}
-                            onChange={(e) =>
-                              setDraftField(linha.emissor.id, 'bruto', e.target.value)
-                            }
+                            onChange={(v) => setDraftField(linha.emissor.id, 'bruto', v)}
                             onBlur={() => handleSalvarLinha(linha)}
                             onKeyDown={onKeyDownCampo(linha.emissor.id, 'bruto')}
                           />
                         </td>
                         <td className="p-2 text-right">
-                          <Input
+                          <NfValorInput
                             id={idCampoNf(linha.emissor.id, 'iss')}
-                            inputMode="decimal"
                             className="h-8 w-[100px] text-right ml-auto"
                             aria-label={`ISS de ${linha.emissor.nome}`}
-                            placeholder="0,00"
                             value={linha.iss}
-                            onChange={(e) => setDraftField(linha.emissor.id, 'iss', e.target.value)}
+                            onChange={(v) => setDraftField(linha.emissor.id, 'iss', v)}
                             onBlur={() => handleSalvarLinha(linha)}
                             onKeyDown={onKeyDownCampo(linha.emissor.id, 'iss')}
                           />
                         </td>
                         <td className="p-2 text-right">
-                          <Input
+                          <NfValorInput
                             id={idCampoNf(linha.emissor.id, 'liquido')}
-                            inputMode="decimal"
                             className="h-8 w-[110px] text-right ml-auto"
                             aria-label={`Valor líquido de ${linha.emissor.nome}`}
-                            placeholder="0,00"
                             value={linha.liquido}
-                            onChange={(e) =>
-                              setDraftField(linha.emissor.id, 'liquido', e.target.value)
-                            }
+                            onChange={(v) => setDraftField(linha.emissor.id, 'liquido', v)}
                             onBlur={() => handleSalvarLinha(linha)}
                             onKeyDown={onKeyDownCampo(linha.emissor.id, 'liquido')}
                           />
