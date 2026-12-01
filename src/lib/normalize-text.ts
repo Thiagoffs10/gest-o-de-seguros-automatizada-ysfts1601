@@ -170,6 +170,9 @@ export function normalizeSeguradoraPayload<T extends Record<string, any>>(data: 
   if (typeof result.nome === 'string') {
     result.nome = toUpperTrim(result.nome)
   }
+  if (typeof result.cnpj === 'string') {
+    result.cnpj = result.cnpj.replace(/\D/g, '') ? toUpperTrim(result.cnpj) : ''
+  }
 
   return result
 }

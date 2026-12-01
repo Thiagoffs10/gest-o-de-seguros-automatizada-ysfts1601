@@ -32,6 +32,7 @@ export interface Client {
 export interface Seguradora {
   id: string
   nome: string
+  cnpj?: string
   imposto_percentual?: number
   created: string
   updated: string

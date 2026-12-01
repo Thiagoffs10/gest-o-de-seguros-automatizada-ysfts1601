@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T18:55:49.061Z",
+  "generatedAt": "2026-12-01T19:05:19.249Z",
   "collections": [
     {
       "name": "users",
@@ -859,6 +859,12 @@
           "required": false,
           "system": false,
           "collectionRef": "organizations"
+        },
+        {
+          "name": "cnpj",
+          "type": "text",
+          "required": false,
+          "system": false
         }
       ],
       "indexes": [

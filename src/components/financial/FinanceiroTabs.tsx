@@ -2,7 +2,7 @@ import React from 'react'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Badge } from '@/components/ui/badge'
 
-export type AbaFinanceiro = 'visao-geral' | 'a-receber' | 'repasses' | 'extrato'
+export type AbaFinanceiro = 'visao-geral' | 'a-receber' | 'repasses' | 'extrato' | 'notas-fiscais'
 
 export function normalizarAba(raw?: string | null): AbaFinanceiro {
   if (!raw) return 'visao-geral'
@@ -10,6 +10,7 @@ export function normalizarAba(raw?: string | null): AbaFinanceiro {
   if (r === 'a-receber' || r === 'areceber' || r === 'receber') return 'a-receber'
   if (r === 'repasses' || r === 'repasse') return 'repasses'
   if (r === 'extrato' || r === 'extratos') return 'extrato'
+  if (r === 'notas-fiscais' || r === 'notasfiscais' || r === 'nf') return 'notas-fiscais'
   return 'visao-geral'
 }
 
@@ -44,11 +45,12 @@ export function FinanceiroTabs({
     { valor: 'a-receber', texto: 'A Receber', badge: badges?.aReceber },
     { valor: 'repasses', texto: 'Repasses', badge: badges?.repasses },
     { valor: 'extrato', texto: 'Extrato', badge: badges?.extrato },
+    { valor: 'notas-fiscais', texto: 'Notas Fiscais' },
   ]
 
   return (
     <Tabs value={currentTab} onValueChange={handleTabChange} className="w-full">
-      <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto p-1 bg-slate-100 rounded-lg">
+      <TabsList className="grid w-full grid-cols-2 sm:grid-cols-5 h-auto p-1 bg-slate-100 rounded-lg">
         {abas.map((t) => (
           <TabsTrigger
             key={t.valor}

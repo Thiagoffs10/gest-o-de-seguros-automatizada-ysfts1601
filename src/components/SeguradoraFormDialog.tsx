@@ -13,6 +13,18 @@ import { Seguradora } from '@/types'
 import type { FieldErrors } from '@/lib/pocketbase/errors'
 import { toUpperPT } from '@/lib/normalize-text'
 
+/** Máscara simples de CNPJ (00.000.000/0000-00) enquanto digita; tolera CPF parcial. */
+function maskCnpj(value: string): string {
+  const d = value.replace(/\D/g, '').slice(0, 14)
+  let out = d
+  if (d.length > 2) out = `${d.slice(0, 2)}.${d.slice(2)}`
+  if (d.length > 5) out = `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5)}`
+  if (d.length > 8) out = `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8)}`
+  if (d.length > 12)
+    out = `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`
+  return out
+}
+
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -37,7 +49,7 @@ export function SeguradoraFormDialog({
   fieldErrors = {},
   submitLabel = 'Salvar',
 }: Props) {
-  const [form, setForm] = useState({ nome: '', imposto_percentual: 0 })
+  const [form, setForm] = useState({ nome: '', cnpj: '', imposto_percentual: 0 })
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
@@ -45,10 +57,11 @@ export function SeguradoraFormDialog({
     if (initialData) {
       setForm({
         nome: initialData.nome || '',
+        cnpj: initialData.cnpj || '',
         imposto_percentual: initialData.imposto_percentual ?? 0,
       })
     } else {
-      setForm({ nome: '', imposto_percentual: 0 })
+      setForm({ nome: '', cnpj: '', imposto_percentual: 0 })
     }
   }, [open, initialData])
 
@@ -83,6 +96,23 @@ export function SeguradoraFormDialog({
               placeholder="Nome da seguradora"
             />
             <FieldErr message={err('nome')} />
+          </div>
+          <div>
+            <Label className="text-xs font-semibold" htmlFor="seguradora-cnpj">
+              CNPJ
+            </Label>
+            <Input
+              id="seguradora-cnpj"
+              inputMode="numeric"
+              autoComplete="off"
+              value={form.cnpj}
+              onChange={(e) => set('cnpj', maskCnpj(e.target.value))}
+              placeholder="00.000.000/0000-00"
+            />
+            <FieldErr message={err('cnpj')} />
+            <p className="text-xs text-slate-500 mt-1">
+              Usado na aba Notas Fiscais do Financeiro para emissão da NF. Opcional.
+            </p>
           </div>
           <div>
             <Label className="text-xs font-semibold">Imposto (%)</Label>

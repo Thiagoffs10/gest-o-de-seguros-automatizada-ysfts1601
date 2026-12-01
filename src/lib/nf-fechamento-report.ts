@@ -126,7 +126,7 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
     rows.push({
       _isGroupHeader: true,
       _groupTitle: `${r.nome}${r.cnpj ? ` — CNPJ ${r.cnpj}` : ''}${
-        r.nfEmitida ? `  ✅ NF emitida${r.dataEmissao ? ` em ${r.dataEmissao}` : ''}` : ''
+        r.nfEmitida ? `  NF EMITIDA${r.dataEmissao ? ` em ${r.dataEmissao}` : ''}` : ''
       }`,
     })
     rows.push({

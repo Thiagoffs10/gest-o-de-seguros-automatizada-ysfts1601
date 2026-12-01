@@ -119,6 +119,7 @@ import {
 import { VisaoGeralSimplificada } from '@/components/financial/VisaoGeralSimplificada'
 import { FinancialPeriodSelector } from '@/components/financial/FinancialPeriodSelector'
 import { ExtratoTabContent } from '@/components/financial/ExtratoTabContent'
+import { NotasFiscaisTab } from '@/components/financial/NotasFiscaisTab'
 import { BackButton } from '@/components/BackButton'
 import { FileSpreadsheet, ChevronDown, ChevronRight, SlidersHorizontal, Plus } from 'lucide-react'
 import {
@@ -3151,6 +3152,11 @@ export default function Financial() {
       {/* ABA 4: EXTRATO */}
       <AbaContainer active={activeTab === 'extrato'}>
         <ExtratoTabContent onAbrirImportador={() => setIsImportarExtratoOpen(true)} />
+      </AbaContainer>
+
+      {/* ABA 5: NOTAS FISCAIS */}
+      <AbaContainer active={activeTab === 'notas-fiscais'}>
+        <NotasFiscaisTab seguradoras={seguradoras} />
       </AbaContainer>
 
       <CommissionEditDialog
