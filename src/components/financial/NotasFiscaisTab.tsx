@@ -470,10 +470,15 @@ export function NotasFiscaisTab() {
         toast({ title: 'Emissor cadastrado' })
       }
       await loadData()
-    } catch (err) {
+    } catch (err: any) {
+      const msg = typeof err?.response === 'object' ? JSON.stringify(err.response) : String(err)
+      const isDuplicado =
+        err?.status === 400 && /must be unique|unique/i.test(msg) && /nome/.test(msg)
       toast({
         title: 'Erro ao salvar emissor',
-        description: getErrorMessage(err),
+        description: isDuplicado
+          ? 'Já existe um emissor com este nome e ramo nesta organização. Para emissores de seguradoras com atuação em vários ramos (ex.: BRADESCO AUTO e BRADESCO VIDA), cadastre cada um com o ramo correspondente.'
+          : getErrorMessage(err),
         variant: 'destructive',
       })
     }

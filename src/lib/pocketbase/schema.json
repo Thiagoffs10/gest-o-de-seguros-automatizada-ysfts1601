@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T19:45:27.043Z",
+  "generatedAt": "2026-12-01T20:05:26.267Z",
   "collections": [
     {
       "name": "users",
@@ -3705,9 +3705,7 @@
           "autodateTriggers": ["onCreate", "onUpdate"]
         }
       ],
-      "indexes": [
-        "CREATE UNIQUE INDEX idx_nf_emissores_org_nome ON nf_emissores (organization, nome)"
-      ]
+      "indexes": []
     }
   ]
 }
