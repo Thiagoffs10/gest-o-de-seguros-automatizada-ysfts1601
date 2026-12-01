@@ -1,16 +1,18 @@
-import { NfFechamento, Seguradora } from '@/types'
+import { NfEmissor, NfFechamento } from '@/types'
 import { DatePeriod, formatBRDate, computePeriod } from '@/lib/date-filter'
 import { exportFinancialListingPDF, SummaryCardItem } from '@/lib/financial-pdf'
 import { downloadMultiSheetXlsx, ExcelSheet } from '@/lib/excel-export'
 import { formatCurrency } from '@/lib/utils'
 
-export interface NfSeguradoraResumo {
-  seguradoraId: string
+export interface NfEmissorResumo {
+  emissorId: string
   nome: string
+  ramo: string
   cnpj: string
   valorBruto: number
   valorIss: number
   valorLiquido: number
+  saiuImpressao: boolean
   nfEmitida: boolean
   dataEmissao: string
   observacao: string
@@ -18,10 +20,10 @@ export interface NfSeguradoraResumo {
 
 export interface NfReportData {
   fechamentos: NfFechamento[]
-  seguradoras: Seguradora[]
+  emissores: NfEmissor[]
   competencia: string // "MM/YYYY"
   period: DatePeriod
-  seguradoraFiltro?: string
+  emissorFiltro?: string
 }
 
 export function brl(value: number): string {
@@ -38,41 +40,71 @@ export function periodoDaCompetencia(competencia: string): DatePeriod {
   return computePeriod(String(mm), String(yyyy))
 }
 
-function resolveSeguradoraNomeCnpj(
+function resolveEmissorNomeCnpj(
   fechamento: NfFechamento,
-  seguradoras: Seguradora[],
-): { nome: string; cnpj: string } {
-  const exp = fechamento.expand?.seguradora
-  const byRef = (fechamento.seguradora || '').trim()
+  emissores: NfEmissor[],
+): { nome: string; ramo: string; cnpj: string } {
+  const exp = fechamento.expand?.emissor
+  const byRef = (fechamento.emissor || '').trim()
   const found =
     (exp && exp.id ? exp : undefined) ||
-    (byRef && seguradoras.length > 0 ? seguradoras.find((s) => s.id === byRef) : undefined)
+    (byRef && emissores.length > 0 ? emissores.find((e) => e.id === byRef) : undefined)
   return {
-    nome: found?.nome || 'Seguradora removida',
+    nome: found?.nome || 'Emissor removido',
+    ramo: found?.ramo || '',
     cnpj: found?.cnpj || '',
   }
 }
 
-export function computeNfPorSeguradora(
+/**
+ * Consolida os lançamentos POR EMISSOR: se a mesma competência tiver mais de
+ * um lançamento do mesmo emissor (ex.: lançamentos por ramo), soma os valores.
+ * `saiuImpressao` = true quando qualquer linha do emissor está marcada.
+ */
+export function computeNfPorEmissor(
   fechamentos: NfFechamento[],
-  seguradoras: Seguradora[],
-): NfSeguradoraResumo[] {
-  return fechamentos
-    .map((f) => {
-      const { nome, cnpj } = resolveSeguradoraNomeCnpj(f, seguradoras)
-      return {
-        seguradoraId: f.seguradora,
+  emissores: NfEmissor[],
+): NfEmissorResumo[] {
+  const map = new Map<string, NfEmissorResumo>()
+  for (const f of fechamentos) {
+    const { nome, ramo, cnpj } = resolveEmissorNomeCnpj(f, emissores)
+    const key = f.emissor
+    const round = (v: number) => Math.round(v * 100) / 100
+    const existing = map.get(key)
+    if (existing) {
+      existing.valorBruto = round(existing.valorBruto + (Number(f.valor_bruto) || 0))
+      existing.valorIss = round(existing.valorIss + (Number(f.valor_iss) || 0))
+      existing.valorLiquido = round(existing.valorLiquido + (Number(f.valor_liquido) || 0))
+      existing.saiuImpressao = existing.saiuImpressao || Boolean(f.saiu_impressao)
+      existing.nfEmitida = existing.nfEmitida || Boolean(f.nf_emitida)
+      if (
+        f.data_emissao_nf &&
+        (!existing.dataEmissao || f.data_emissao_nf > existing.dataEmissao)
+      ) {
+        existing.dataEmissao = formatBRDate(f.data_emissao_nf)
+      }
+      if (f.observacao) {
+        existing.observacao = existing.observacao
+          ? `${existing.observacao} — ${f.observacao}`
+          : f.observacao
+      }
+    } else {
+      map.set(key, {
+        emissorId: f.emissor,
         nome,
+        ramo,
         cnpj,
         valorBruto: Number(f.valor_bruto) || 0,
         valorIss: Number(f.valor_iss) || 0,
         valorLiquido: Number(f.valor_liquido) || 0,
+        saiuImpressao: Boolean(f.saiu_impressao),
         nfEmitida: Boolean(f.nf_emitida),
         dataEmissao: f.data_emissao_nf ? formatBRDate(f.data_emissao_nf) : '',
         observacao: f.observacao || '',
-      }
-    })
-    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+      })
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
 }
 
 export function computeNfTotais(fechamentos: NfFechamento[]) {
@@ -106,110 +138,117 @@ function competenciaLabel(competencia: string): string {
   return `${meses[idx]} ${yyyy}`
 }
 
+/** Só o que o usuário MARCOU como "saiu na impressão" vai para o relatório. */
+export function filtrarMarcadosImpressao(fechamentos: NfFechamento[]): NfFechamento[] {
+  return fechamentos.filter((f) => Boolean(f.saiu_impressao))
+}
+
 export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
-  const porSeguradora = computeNfPorSeguradora(data.fechamentos, data.seguradoras)
-  const totais = computeNfTotais(data.fechamentos)
+  const marcados = filtrarMarcadosImpressao(data.fechamentos)
+  const porEmissor = computeNfPorEmissor(marcados, data.emissores)
+  const totais = computeNfTotais(marcados)
   const periodLabel = `${formatBRDate(data.period.start)} a ${formatBRDate(data.period.end)}`
   const compLabel = competenciaLabel(data.competencia)
 
   const summaryCards: SummaryCardItem[] = [
-    { label: 'Seguradoras', value: String(totais.quantidade), variant: 'blue' },
+    { label: 'Emissoras na impressão', value: String(porEmissor.length), variant: 'blue' },
     { label: 'Valor Bruto Acumulado', value: brl(totais.bruto), variant: 'default' },
     { label: 'ISS Acumulado', value: brl(totais.iss), variant: 'amber' },
     { label: 'Valor Líquido Acumulado', value: brl(totais.liquido), variant: 'green' },
   ]
 
-  // Uma seção por seguradora: cabeçalho de grupo com nome + CNPJ + status da NF,
-  // linha com os valores lançados manualmente.
+  // Uma seção por emissor marcado: nome + ramo + CNPJ + data de emissão se houver.
   const rows: Record<string, any>[] = []
-  for (const r of porSeguradora) {
+  for (const r of porEmissor) {
     rows.push({
       _isGroupHeader: true,
-      _groupTitle: `${r.nome}${r.cnpj ? ` — CNPJ ${r.cnpj}` : ''}${
-        r.nfEmitida ? `  NF EMITIDA${r.dataEmissao ? ` em ${r.dataEmissao}` : ''}` : ''
+      _groupTitle: `${r.nome}${r.ramo ? ` — ${r.ramo}` : ''}${r.cnpj ? ` — CNPJ ${r.cnpj}` : ''}${
+        r.dataEmissao ? `  NF emitida em ${r.dataEmissao}` : ''
       }`,
     })
     rows.push({
-      seguradora: r.nome,
+      emissor: r.nome,
       cnpj: r.cnpj || '—',
       valor_bruto: brl(r.valorBruto),
       valor_iss: brl(r.valorIss),
       valor_liquido: brl(r.valorLiquido),
-      nf_emitida: r.nfEmitida ? `Sim${r.dataEmissao ? ` — ${r.dataEmissao}` : ''}` : 'Não',
+      data_emissao: r.dataEmissao || '—',
       observacao: r.observacao || '',
     })
   }
 
   const totalRow = {
-    seguradora: 'TOTAL ACUMULADO',
-    cnpj: `${totais.quantidade} seguradora(s)`,
+    emissor: 'TOTAL ACUMULADO',
+    cnpj: `${porEmissor.length} emissor(es)`,
     valor_bruto: brl(totais.bruto),
     valor_iss: brl(totais.iss),
     valor_liquido: brl(totais.liquido),
-    nf_emitida: '',
+    data_emissao: '',
     observacao: '',
   }
 
   await exportFinancialListingPDF({
     title: 'Fechamento para Emissão de Nota Fiscal',
-    subtitle: `Valores lançados manualmente — competência ${compLabel}`,
+    subtitle: `Somente emissores marcados como "saiu na impressão" — competência ${compLabel}`,
     periodLabel,
     summaryCards,
     columns: [
-      { header: 'Seguradora', dataKey: 'seguradora', align: 'left' },
+      { header: 'Emissor', dataKey: 'emissor', align: 'left' },
       { header: 'CNPJ', dataKey: 'cnpj', align: 'left' },
       { header: 'Valor Bruto', dataKey: 'valor_bruto', align: 'right' },
       { header: 'ISS', dataKey: 'valor_iss', align: 'right' },
       { header: 'Valor Líquido', dataKey: 'valor_liquido', align: 'right' },
-      { header: 'NF Emitida', dataKey: 'nf_emitida', align: 'center' },
+      { header: 'Emissão da NF', dataKey: 'data_emissao', align: 'center' },
       { header: 'Observação', dataKey: 'observacao', align: 'left' },
     ],
     rows,
     totalRow,
     orientation: 'landscape',
-    filters: data.seguradoraFiltro ? { seguradora: data.seguradoraFiltro } : undefined,
+    filters: data.emissorFiltro ? { emissor: data.emissorFiltro } : undefined,
     infoNotes: [
-      'Valores informados manualmente pelo usuário (conforme portal da seguradora) — não derivados das comissões do sistema.',
+      'Valores informados manualmente pelo usuário — não derivados das comissões do sistema.',
+      'Inclui apenas os emissores marcados com "Saiu na impressão" na aba Notas Fiscais.',
     ],
     filename: `nf-fechamento-${data.competencia.replace('/', '-')}.pdf`,
   })
 }
 
 export function exportNfFechamentoExcel(data: NfReportData): void {
-  const porSeguradora = computeNfPorSeguradora(data.fechamentos, data.seguradoras)
-  const totais = computeNfTotais(data.fechamentos)
+  const marcados = filtrarMarcadosImpressao(data.fechamentos)
+  const porEmissor = computeNfPorEmissor(marcados, data.emissores)
+  const totais = computeNfTotais(marcados)
 
   const sheets: ExcelSheet[] = [
     {
       name: 'Notas Fiscais',
       columns: [
-        { header: 'Seguradora', type: 'text' },
+        { header: 'Emissor', type: 'text' },
+        { header: 'Ramo', type: 'text' },
         { header: 'CNPJ', type: 'text' },
         { header: 'Valor Bruto', type: 'currency' },
         { header: 'ISS', type: 'currency' },
         { header: 'Valor Líquido', type: 'currency' },
-        { header: 'NF Emitida', type: 'text' },
         { header: 'Data de Emissão', type: 'text' },
         { header: 'Observação', type: 'text' },
       ],
       rows: [
-        ...porSeguradora.map((r) => [
+        ...porEmissor.map((r) => [
           r.nome,
+          r.ramo,
           r.cnpj,
           r.valorBruto,
           r.valorIss,
           r.valorLiquido,
-          r.nfEmitida ? 'Sim' : 'Não',
           r.dataEmissao,
           r.observacao,
         ]),
         [
           'TOTAL ACUMULADO',
-          `${totais.quantidade} seguradora(s)`,
+          '',
+          `${porEmissor.length} emissor(es)`,
           totais.bruto,
           totais.iss,
           totais.liquido,
-          '',
           '',
           '',
         ],

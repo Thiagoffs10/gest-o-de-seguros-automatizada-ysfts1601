@@ -523,29 +523,50 @@ export interface RecebimentoLegado {
 }
 
 /**
- * Fechamento MANUAL para emissão de Nota Fiscal (Financeiro → aba Notas Fiscais).
- * Os valores são digitados pelo usuário conforme o portal da seguradora informa
+ * Emissor de Nota Fiscal: cadastro próprio da aba Notas Fiscais
+ * (nome livre + ramo + CNPJ), INDEPENDENTE do cadastro de seguradoras.
+ * Cada emissor é uma linha fixa na grade da competência.
+ */
+export interface NfEmissor {
+  id: string
+  organization?: string
+  nome: string
+  ramo?: string
+  cnpj?: string
+  ativo: boolean
+  created: string
+  updated: string
+}
+
+/**
+ * Fechamento manual para emissão de Nota Fiscal.
+ * Os valores (bruto, ISS, líquido) são informados MANUALMENTE pelo usuário
  * — NÃO são derivados das comissões do sistema.
- * Uma linha por seguradora por competência ("MM/YYYY").
+ * Uma linha por emissor de NF por competência ("MM/YYYY").
+ * `saiu_impressao` marca as linhas incluídas no PDF/Excel da competência.
  */
 export interface NfFechamento {
   id: string
   organization?: string
-  seguradora: string
+  emissor: string
+  /** Legado: referência à seguradora em lançamentos antigos (opcional). */
+  seguradora?: string
   competencia: string
   valor_bruto: number
   valor_iss: number
   valor_liquido: number
+  /** Marcado = incluída na impressão da nota da competência. */
+  saiu_impressao: boolean
   nf_emitida: boolean
   data_emissao_nf?: string
   observacao?: string
   created: string
   updated: string
   expand?: {
+    emissor?: NfEmissor
     seguradora?: Seguradora
   }
 }
-
 export interface FilterState {
   year?: string
   month?: string

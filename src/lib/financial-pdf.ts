@@ -11,6 +11,7 @@ export interface SummaryCardItem {
 
 export interface ActiveFiltersContext {
   periodo?: string
+  emissor?: string
   seguradora?: string
   parceiro?: string
   tipoSeguro?: string

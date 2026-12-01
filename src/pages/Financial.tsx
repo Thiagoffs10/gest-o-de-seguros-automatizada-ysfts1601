@@ -3156,7 +3156,7 @@ export default function Financial() {
 
       {/* ABA 5: NOTAS FISCAIS */}
       <AbaContainer active={activeTab === 'notas-fiscais'}>
-        <NotasFiscaisTab seguradoras={seguradoras} />
+        <NotasFiscaisTab />
       </AbaContainer>
 
       <CommissionEditDialog

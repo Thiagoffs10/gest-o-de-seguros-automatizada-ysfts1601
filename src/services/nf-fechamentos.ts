@@ -6,11 +6,12 @@ const COLLECTION = 'nf_fechamentos'
 
 export interface CreateNfFechamentoPayload {
   organization?: string
-  seguradora: string
+  emissor: string
   competencia: string // "MM/YYYY"
   valor_bruto: number
   valor_iss: number
   valor_liquido: number
+  saiu_impressao?: boolean
   nf_emitida?: boolean
   data_emissao_nf?: string | null
   observacao?: string
@@ -20,6 +21,7 @@ export interface UpdateNfFechamentoPayload {
   valor_bruto?: number
   valor_iss?: number
   valor_liquido?: number
+  saiu_impressao?: boolean
   nf_emitida?: boolean
   data_emissao_nf?: string | null
   observacao?: string
@@ -29,11 +31,13 @@ function toModel(rec: any): NfFechamento {
   return {
     id: rec.id,
     organization: rec.organization || '',
+    emissor: rec.emissor || '',
     seguradora: rec.seguradora || '',
     competencia: rec.competencia || '',
     valor_bruto: Number(rec.valor_bruto) || 0,
     valor_iss: Number(rec.valor_iss) || 0,
     valor_liquido: Number(rec.valor_liquido) || 0,
+    saiu_impressao: Boolean(rec.saiu_impressao),
     nf_emitida: Boolean(rec.nf_emitida),
     data_emissao_nf: rec.data_emissao_nf ? String(rec.data_emissao_nf).slice(0, 10) : undefined,
     observacao: rec.observacao || undefined,
@@ -41,13 +45,17 @@ function toModel(rec: any): NfFechamento {
     updated: rec.updated,
     expand: rec.expand
       ? {
+          emissor: rec.expand.emissor,
           seguradora: rec.expand.seguradora,
         }
       : undefined,
   }
 }
 
-/** Lista os lançamentos de uma competência ("MM/YYYY"), isolados por organização. */
+/**
+ * Lista os lançamentos da organização. Sem competência, traz TODAS as
+ * competências (a aba filtra/agrupa no cliente conforme os filtros).
+ */
 export async function getNfFechamentos(competencia?: string): Promise<NfFechamento[]> {
   let filter = withOrgFilter('')
   if (competencia) {
@@ -57,31 +65,33 @@ export async function getNfFechamentos(competencia?: string): Promise<NfFechamen
   const list = await pb.collection(COLLECTION).getFullList({
     filter,
     sort: '-updated',
-    expand: 'seguradora',
+    expand: 'emissor,seguradora',
   })
   return list.map(toModel)
 }
 
-/** Cria (ou preenche, se já existir) o lançamento de uma seguradora numa competência. */
+/** Cria (ou preenche, se já existir) o lançamento de um emissor numa competência. */
 export async function upsertNfFechamento(
   payload: CreateNfFechamentoPayload,
 ): Promise<NfFechamento> {
   const orgId = payload.organization || getOrgId() || ''
   const data: Record<string, unknown> = {
     organization: orgId,
-    seguradora: payload.seguradora,
+    emissor: payload.emissor,
     competencia: payload.competencia,
     valor_bruto: payload.valor_bruto,
     valor_iss: payload.valor_iss,
     valor_liquido: payload.valor_liquido,
+    saiu_impressao: payload.saiu_impressao ?? false,
     nf_emitida: payload.nf_emitida ?? false,
     data_emissao_nf: payload.data_emissao_nf || null,
     observacao: payload.observacao || '',
   }
 
-  // Uma linha por seguradora por competência: se já existir, atualiza.
+  // Uma linha por emissor por competência: se já existir, atualiza.
   const escapedComp = payload.competencia.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-  const filter = withOrgFilter(`seguradora="${payload.seguradora}" && competencia="${escapedComp}"`)
+  const inner = `emissor="${payload.emissor}" && competencia="${escapedComp}"`
+  const filter = withOrgFilter(inner)
   const existing = await pb.collection(COLLECTION).getList(1, 1, { filter })
   if (existing.items.length > 0) {
     const rec = await pb.collection(COLLECTION).update(existing.items[0].id, data)

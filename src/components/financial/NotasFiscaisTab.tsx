@@ -1,10 +1,10 @@
-import { useState, useCallback, useEffect, useMemo } from 'react'
-import { Plus, Pencil, Trash2, FileText, Table2, Receipt } from 'lucide-react'
+import { Fragment, useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { Plus, Trash2, FileText, Table2, Receipt, Printer } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -30,24 +30,38 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
-import { Seguradora, NfFechamento } from '@/types'
+import { NfEmissor, NfFechamento } from '@/types'
 import {
   getNfFechamentos,
   upsertNfFechamento,
   updateNfFechamento,
   deleteNfFechamento,
-  CreateNfFechamentoPayload,
 } from '@/services/nf-fechamentos'
+import {
+  getNfEmissores,
+  createNfEmissor,
+  updateNfEmissor,
+  deleteNfEmissor,
+} from '@/services/nf-emissores'
 import { getErrorMessage } from '@/lib/pocketbase/errors'
 import { useToast } from '@/hooks/use-toast'
 import { formatCurrency, formatCurrencyDisplay, parseCurrencyInput } from '@/lib/utils'
-import { formatDateDisplay, todayLocalDate } from '@/lib/utils'
-import { exportNfFechamentoPDF, exportNfFechamentoExcel } from '@/lib/nf-fechamento-report'
-import { periodoDaCompetencia } from '@/lib/nf-fechamento-report'
+import { maskCnpj } from '@/lib/document-validators'
+import {
+  exportNfFechamentoPDF,
+  exportNfFechamentoExcel,
+  periodoDaCompetencia,
+} from '@/lib/nf-fechamento-report'
 
-interface NotasFiscaisTabProps {
-  seguradoras: Seguradora[]
+/** Uma linha da grade: emissor + lançamento da competência (ou valores vazios). */
+interface NfLinha {
+  emissor: NfEmissor
+  lancamento: NfFechamento | null
+  bruto: string
+  iss: string
+  liquido: string
+  saiuImpressao: boolean
+  observacao: string
 }
 
 const MESES = [
@@ -72,56 +86,47 @@ function anosDisponiveis(): number[] {
   return anos
 }
 
-/** Formulário do lançamento: todos os valores são digitados à mão (portal da seguradora). */
-function LancamentoForm({
+const VAZIO = ''
+
+/** Mini-cadastro de emissor de NF (nome livre + ramo + CNPJ), dentro da própria aba. */
+function EmissorFormDialog({
   open,
   onOpenChange,
-  seguradoras,
-  competencia,
   editing,
   onSubmit,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
-  seguradoras: Seguradora[]
-  competencia: string
-  editing: NfFechamento | null
-  onSubmit: (payload: CreateNfFechamentoPayload, editingId: string | null) => Promise<void>
+  editing: NfEmissor | null
+  onSubmit: (
+    payload: { nome: string; ramo: string; cnpj: string },
+    editingId: string | null,
+  ) => Promise<void>
 }) {
-  const [seguradoraId, setSeguradoraId] = useState('')
-  const [valorBruto, setValorBruto] = useState('')
-  const [valorIss, setValorIss] = useState('')
-  const [valorLiquido, setValorLiquido] = useState('')
-  const [observacao, setObservacao] = useState('')
+  const [nome, setNome] = useState('')
+  const [ramo, setRamo] = useState('')
+  const [cnpj, setCnpj] = useState('')
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
-    setSeguradoraId(editing?.seguradora || '')
-    setValorBruto(editing ? formatCurrencyDisplay(editing.valor_bruto) : '')
-    setValorIss(editing ? formatCurrencyDisplay(editing.valor_iss) : '')
-    setValorLiquido(editing ? formatCurrencyDisplay(editing.valor_liquido) : '')
-    setObservacao(editing?.observacao || '')
+    setNome(editing?.nome || '')
+    setRamo(editing?.ramo || '')
+    setCnpj(maskCnpj(editing?.cnpj || ''))
   }, [open, editing])
 
-  const isEditing = !!editing
+  const isValid = nome.trim().length > 0 && (cnpj === '' || cnpj.replace(/\D/g, '').length === 14)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!seguradoraId || saving) return
+    if (!isValid || saving) return
     setSaving(true)
     try {
       await onSubmit(
-        {
-          seguradora: seguradoraId,
-          competencia,
-          valor_bruto: parseCurrencyInput(valorBruto),
-          valor_iss: parseCurrencyInput(valorIss),
-          valor_liquido: parseCurrencyInput(valorLiquido),
-          observacao,
-        },
+        { nome: nome.trim(), ramo: ramo.trim(), cnpj: cnpj.trim() },
         editing?.id ?? null,
       )
+      onOpenChange(false)
     } finally {
       setSaving(false)
     }
@@ -131,68 +136,42 @@ function LancamentoForm({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>
-            {isEditing ? 'Editar lançamento' : 'Novo lançamento'} — {competencia}
-          </DialogTitle>
+          <DialogTitle>{editing ? 'Editar emissor de NF' : 'Novo emissor de NF'}</DialogTitle>
           <DialogDescription>
-            Digite os valores exatamente como o portal da seguradora informa. O sistema não calcula
-            nada automaticamente.
+            Cadastro de quem EMITE a nota fiscal (independente do cadastro de seguradoras). O CNPJ é
+            opcional.
           </DialogDescription>
         </DialogHeader>
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label htmlFor="nf-seguradora">Seguradora</Label>
-            <Select value={seguradoraId} onValueChange={setSeguradoraId} disabled={isEditing}>
-              <SelectTrigger id="nf-seguradora">
-                <SelectValue placeholder="Selecione a seguradora" />
-              </SelectTrigger>
-              <SelectContent>
-                {seguradoras.map((s) => (
-                  <SelectItem key={s.id} value={s.id}>
-                    {s.nome}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="nf-bruto">Valor bruto</Label>
-              <Input
-                id="nf-bruto"
-                inputMode="decimal"
-                placeholder="0,00"
-                value={valorBruto}
-                onChange={(e) => setValorBruto(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="nf-iss">ISS</Label>
-              <Input
-                id="nf-iss"
-                inputMode="decimal"
-                placeholder="0,00"
-                value={valorIss}
-                onChange={(e) => setValorIss(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="nf-liquido">Valor líquido</Label>
-              <Input
-                id="nf-liquido"
-                inputMode="decimal"
-                placeholder="0,00"
-                value={valorLiquido}
-                onChange={(e) => setValorLiquido(e.target.value)}
-              />
-            </div>
+            <Label htmlFor="nf-emissor-nome">Nome do emissor</Label>
+            <Input
+              id="nf-emissor-nome"
+              value={nome}
+              onChange={(e) => setNome(e.target.value)}
+              placeholder="Ex.: CRED10MIX Corretora"
+              autoComplete="off"
+            />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="nf-observacao">Observação (opcional)</Label>
+            <Label htmlFor="nf-emissor-ramo">Ramo</Label>
             <Input
-              id="nf-observacao"
-              value={observacao}
-              onChange={(e) => setObservacao(e.target.value)}
+              id="nf-emissor-ramo"
+              value={ramo}
+              onChange={(e) => setRamo(e.target.value)}
+              placeholder="Ex.: Seguros, Consórcio"
+              autoComplete="off"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="nf-emissor-cnpj">CNPJ (opcional)</Label>
+            <Input
+              id="nf-emissor-cnpj"
+              inputMode="numeric"
+              value={cnpj}
+              onChange={(e) => setCnpj(maskCnpj(e.target.value))}
+              placeholder="00.000.000/0000-00"
+              autoComplete="off"
             />
           </div>
           <DialogFooter>
@@ -202,12 +181,9 @@ function LancamentoForm({
             <Button
               type="submit"
               className="bg-blue-600 hover:bg-blue-700"
-              aria-disabled={!seguradoraId || saving}
-              onClick={(e) => {
-                if (!seguradoraId || saving) e.preventDefault()
-              }}
+              disabled={!isValid || saving}
             >
-              {saving ? 'Salvando…' : isEditing ? 'Salvar alterações' : 'Lançar'}
+              {saving ? 'Salvando…' : editing ? 'Salvar alterações' : 'Cadastrar'}
             </Button>
           </DialogFooter>
         </form>
@@ -216,27 +192,39 @@ function LancamentoForm({
   )
 }
 
-export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
+export function NotasFiscaisTab() {
   const { toast } = useToast()
   const now = new Date()
   const [competencia, setCompetencia] = useState(
     `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`,
   )
-  const [filtroSeguradora, setFiltroSeguradora] = useState('all')
-  const [lancamentos, setLancamentos] = useState<NfFechamento[]>([])
+  const [filtroEmissor, setFiltroEmissor] = useState('all')
+  const [fechamentos, setFechamentos] = useState<NfFechamento[]>([])
+  const [emissores, setEmissores] = useState<NfEmissor[]>([])
   const [loading, setLoading] = useState(true)
-  const [formOpen, setFormOpen] = useState(false)
-  const [editing, setEditing] = useState<NfFechamento | null>(null)
-  const [deleteId, setDeleteId] = useState<string | null>(null)
+  const [savingRows, setSavingRows] = useState<Set<string>>(new Set())
+
+  const [emissorFormOpen, setEmissorFormOpen] = useState(false)
+  const [editingEmissor, setEditingEmissor] = useState<NfEmissor | null>(null)
+  const [deleteEmissorId, setDeleteEmissorId] = useState<string | null>(null)
+  const [deleteLancamentoId, setDeleteLancamentoId] = useState<string | null>(null)
+
+  // Rascunho de edição inline: chave = id do emissor; valor = linha digitada.
+  type NfDraftRow = Partial<Pick<NfLinha, 'bruto' | 'iss' | 'liquido' | 'observacao'>>
+  const [draft, setDraft] = useState<Record<string, NfDraftRow>>({})
 
   const loadData = useCallback(async () => {
     setLoading(true)
     try {
-      const data = await getNfFechamentos(competencia)
-      setLancamentos(data)
+      const [fechs, ems] = await Promise.all([getNfFechamentos(competencia), getNfEmissores()])
+      // Emissores inativos só aparecem se tiverem lançamento nesta competência.
+      const idsComLancamento = new Set(fechs.map((f) => f.emissor))
+      setEmissores(ems.filter((e) => e.ativo || idsComLancamento.has(e.id)))
+      setFechamentos(fechs)
+      setDraft({})
     } catch (err) {
       toast({
-        title: 'Erro ao carregar lançamentos',
+        title: 'Erro ao carregar notas fiscais',
         description: getErrorMessage(err),
         variant: 'destructive',
       })
@@ -249,82 +237,213 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
     loadData()
   }, [loadData])
 
-  const seguradoraById = useMemo(() => {
-    const map = new Map<string, Seguradora>()
-    for (const s of seguradoras) map.set(s.id, s)
+  const fechamentoByEmissor = useMemo(() => {
+    const map = new Map<string, NfFechamento>()
+    for (const f of fechamentos) map.set(f.emissor, f)
     return map
-  }, [seguradoras])
+  }, [fechamentos])
 
-  const visiveis = useMemo(
+  const linhas: NfLinha[] = useMemo(
     () =>
-      filtroSeguradora === 'all'
-        ? lancamentos
-        : lancamentos.filter((l) => l.seguradora === filtroSeguradora),
-    [lancamentos, filtroSeguradora],
+      emissores.map((emissor) => {
+        const lancamento = fechamentoByEmissor.get(emissor.id) || null
+        const d = draft[emissor.id] || {}
+        return {
+          emissor,
+          lancamento,
+          bruto:
+            d.bruto !== undefined
+              ? d.bruto
+              : lancamento
+                ? formatCurrencyDisplay(lancamento.valor_bruto)
+                : VAZIO,
+          iss:
+            d.iss !== undefined
+              ? d.iss
+              : lancamento
+                ? formatCurrencyDisplay(lancamento.valor_iss)
+                : VAZIO,
+          liquido:
+            d.liquido !== undefined
+              ? d.liquido
+              : lancamento
+                ? formatCurrencyDisplay(lancamento.valor_liquido)
+                : VAZIO,
+          saiuImpressao: lancamento?.saiu_impressao ?? false,
+          observacao: d.observacao !== undefined ? d.observacao : lancamento?.observacao || '',
+        }
+      }),
+    [emissores, fechamentoByEmissor, draft],
   )
 
+  const visiveis = useMemo(
+    () => (filtroEmissor === 'all' ? linhas : linhas.filter((l) => l.emissor.id === filtroEmissor)),
+    [linhas, filtroEmissor],
+  )
+
+  // Totais: SOMENTE linhas com lançamento (valores digitados) — não conta linha vazia.
   const totais = useMemo(() => {
     const round = (v: number) => Math.round(v * 100) / 100
+    const comValor = visiveis.filter((l) => l.lancamento)
     return {
-      bruto: round(visiveis.reduce((s, l) => s + (Number(l.valor_bruto) || 0), 0)),
-      iss: round(visiveis.reduce((s, l) => s + (Number(l.valor_iss) || 0), 0)),
-      liquido: round(visiveis.reduce((s, l) => s + (Number(l.valor_liquido) || 0), 0)),
+      quantidade: comValor.length,
+      bruto: round(comValor.reduce((s, l) => s + (l.lancamento?.valor_bruto || 0), 0)),
+      iss: round(comValor.reduce((s, l) => s + (l.lancamento?.valor_iss || 0), 0)),
+      liquido: round(comValor.reduce((s, l) => s + (l.lancamento?.valor_liquido || 0), 0)),
     }
   }, [visiveis])
 
-  const nomeSeguradora = (id: string) => seguradoraById.get(id)?.nome ?? '—'
-  const cnpjSeguradora = (id: string) => seguradoraById.get(id)?.cnpj ?? ''
+  const setDraftField = (
+    emissorId: string,
+    field: 'bruto' | 'iss' | 'liquido' | 'observacao',
+    value: string,
+  ) => {
+    setDraft((prev) => ({ ...prev, [emissorId]: { ...(prev[emissorId] || {}), [field]: value } }))
+  }
 
-  const handleSave = async (payload: CreateNfFechamentoPayload, editingId: string | null) => {
+  /** Salva (upsert) a linha: cria o lançamento se ainda não existir. */
+  const handleSalvarLinha = async (linha: NfLinha) => {
+    const bruto = parseCurrencyInput(linha.bruto)
+    const iss = parseCurrencyInput(linha.iss)
+    const liquido = parseCurrencyInput(linha.liquido)
+    const temValores = bruto > 0 || iss > 0 || liquido > 0
+    setSavingRows((prev) => new Set(prev).add(linha.emissor.id))
+    try {
+      if (!temValores && !linha.lancamento) {
+        // Nada digitado e sem lançamento: nada a fazer.
+        return
+      }
+      if (!temValores && linha.lancamento) {
+        // Valores esvaziados: apaga o lançamento (linha volta a ficar em branco).
+        await deleteNfFechamento(linha.lancamento.id)
+        toast({ title: `Lançamento de ${linha.emissor.nome} removido` })
+      } else {
+        await upsertNfFechamento({
+          emissor: linha.emissor.id,
+          competencia,
+          valor_bruto: bruto,
+          valor_iss: iss,
+          valor_liquido: liquido,
+          saiu_impressao: linha.saiuImpressao,
+          observacao: linha.observacao,
+        })
+        toast({ title: `Lançamento de ${linha.emissor.nome} salvo` })
+      }
+      await loadData()
+    } catch (err) {
+      toast({
+        title: `Erro ao salvar ${linha.emissor.nome}`,
+        description: getErrorMessage(err),
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingRows((prev) => {
+        const next = new Set(prev)
+        next.delete(linha.emissor.id)
+        return next
+      })
+    }
+  }
+
+  /** Checkbox "Saiu na impressão": exige lançamento; cria-o vazio se necessário. */
+  const handleToggleImpressao = async (linha: NfLinha) => {
+    const novoEstado = !linha.saiuImpressao
+    setSavingRows((prev) => new Set(prev).add(linha.emissor.id))
+    try {
+      if (linha.lancamento) {
+        // Preserva os valores digitados no rascunho, se houver.
+        const bruto = parseCurrencyInput(linha.bruto)
+        const iss = parseCurrencyInput(linha.iss)
+        const liquido = parseCurrencyInput(linha.liquido)
+        const temValores = bruto > 0 || iss > 0 || liquido > 0
+        if (temValores) {
+          await upsertNfFechamento({
+            emissor: linha.emissor.id,
+            competencia,
+            valor_bruto: bruto,
+            valor_iss: iss,
+            valor_liquido: liquido,
+            saiu_impressao: novoEstado,
+            observacao: linha.observacao,
+          })
+        } else {
+          await updateNfFechamento(linha.lancamento.id, { saiu_impressao: novoEstado })
+        }
+      } else {
+        // Sem lançamento ainda: cria um zerado só para guardar a marcação.
+        await upsertNfFechamento({
+          emissor: linha.emissor.id,
+          competencia,
+          valor_bruto: 0,
+          valor_iss: 0,
+          valor_liquido: 0,
+          saiu_impressao: novoEstado,
+          observacao: linha.observacao,
+        })
+      }
+      await loadData()
+    } catch (err) {
+      toast({
+        title: `Erro ao marcar ${linha.emissor.nome}`,
+        description: getErrorMessage(err),
+        variant: 'destructive',
+      })
+    } finally {
+      setSavingRows((prev) => {
+        const next = new Set(prev)
+        next.delete(linha.emissor.id)
+        return next
+      })
+    }
+  }
+
+  const handleSalvarEmissor = async (
+    payload: { nome: string; ramo: string; cnpj: string },
+    editingId: string | null,
+  ) => {
     try {
       if (editingId) {
-        // Edição preserva o status de NF emitida (só os valores mudam).
-        await updateNfFechamento(editingId, {
-          valor_bruto: payload.valor_bruto,
-          valor_iss: payload.valor_iss,
-          valor_liquido: payload.valor_liquido,
-          observacao: payload.observacao,
-        })
+        await updateNfEmissor(editingId, payload)
+        toast({ title: 'Emissor atualizado' })
       } else {
-        await upsertNfFechamento(payload)
+        await createNfEmissor(payload)
+        toast({ title: 'Emissor cadastrado' })
       }
-      toast({ title: 'Lançamento salvo!' })
-      setFormOpen(false)
-      setEditing(null)
-      loadData()
+      await loadData()
     } catch (err) {
       toast({
-        title: 'Erro ao salvar lançamento',
+        title: 'Erro ao salvar emissor',
         description: getErrorMessage(err),
         variant: 'destructive',
       })
     }
   }
 
-  const handleToggleEmitida = async (l: NfFechamento) => {
-    const novoEstado = !l.nf_emitida
+  const handleDeleteEmissor = async () => {
+    if (!deleteEmissorId) return
     try {
-      await updateNfFechamento(l.id, {
-        nf_emitida: novoEstado,
-        data_emissao_nf: novoEstado ? todayLocalDate() : null,
-      })
-      toast({ title: novoEstado ? 'NF marcada como emitida' : 'NF desmarcada' })
+      await deleteNfEmissor(deleteEmissorId)
+      toast({ title: 'Emissor excluído' })
+      setDeleteEmissorId(null)
       loadData()
     } catch (err) {
+      // Regra do PocketBase: não deixa excluir emissor com lançamentos vinculados.
       toast({
-        title: 'Erro ao atualizar status da NF',
-        description: getErrorMessage(err),
+        title: 'Não foi possível excluir',
+        description:
+          getErrorMessage(err) || 'Este emissor tem lançamentos vinculados. Exclua-os primeiro.',
         variant: 'destructive',
       })
+      setDeleteEmissorId(null)
     }
   }
 
-  const handleDelete = async () => {
-    if (!deleteId) return
+  const handleDeleteLancamento = async () => {
+    if (!deleteLancamentoId) return
     try {
-      await deleteNfFechamento(deleteId)
+      await deleteNfFechamento(deleteLancamentoId)
       toast({ title: 'Lançamento excluído' })
-      setDeleteId(null)
+      setDeleteLancamentoId(null)
       loadData()
     } catch (err) {
       toast({
@@ -341,11 +460,12 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
       return
     }
     const dados = {
-      fechamentos: visiveis,
-      seguradoras,
+      fechamentos: fechamentos,
+      emissores: emissores,
       competencia,
       period: periodoDaCompetencia(competencia),
-      seguradoraFiltro: filtroSeguradora !== 'all' ? nomeSeguradora(filtroSeguradora) : undefined,
+      emissorFiltro:
+        filtroEmissor !== 'all' ? emissores.find((e) => e.id === filtroEmissor)?.nome : undefined,
     }
     if (tipo === 'pdf') {
       exportNfFechamentoPDF(dados)
@@ -372,22 +492,23 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
               </CardTitle>
             </div>
             <CardDescription className="text-xs text-slate-500 mt-1">
-              Valores informados manualmente conforme o portal de cada seguradora. O sistema não
-              calcula ISS nem deriva nada das comissões.
+              Preencha bruto, ISS e líquido direto na linha. Marque o quadradinho das notas que
+              SAÍRAM NA IMPRESSÃO — só as marcadas entram no PDF.
             </CardDescription>
           </div>
           <Button
             size="sm"
             className="bg-blue-600 hover:bg-blue-700 shrink-0"
             onClick={() => {
-              setEditing(null)
-              setFormOpen(true)
+              setEditingEmissor(null)
+              setEmissorFormOpen(true)
             }}
           >
-            <Plus className="w-4 h-4 mr-1.5" /> Novo lançamento
+            <Plus className="w-4 h-4 mr-1.5" /> Novo emissor
           </Button>
         </CardHeader>
         <CardContent className="p-4 pt-0 space-y-3">
+          {/* Filtros: competência (mês/ano) + emissor */}
           <div className="flex flex-col lg:flex-row items-stretch lg:items-end gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="nf-comp-mes">Competência</Label>
@@ -425,16 +546,16 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="nf-filtro-seguradora">Filtrar por seguradora</Label>
-              <Select value={filtroSeguradora} onValueChange={setFiltroSeguradora}>
-                <SelectTrigger id="nf-filtro-seguradora" className="lg:w-[220px]">
-                  <SelectValue placeholder="Todas" />
+              <Label htmlFor="nf-filtro-emissor">Filtrar por emissor</Label>
+              <Select value={filtroEmissor} onValueChange={setFiltroEmissor}>
+                <SelectTrigger id="nf-filtro-emissor" className="lg:w-[220px]">
+                  <SelectValue placeholder="Todos" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">Todas as seguradoras</SelectItem>
-                  {seguradoras.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.nome}
+                  <SelectItem value="all">Todos os emissores</SelectItem>
+                  {emissores.map((e) => (
+                    <SelectItem key={e.id} value={e.id}>
+                      {e.nome}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -442,7 +563,7 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
             </div>
             <div className="flex gap-2 lg:ml-auto">
               <Button variant="outline" size="sm" onClick={() => exportar('pdf')}>
-                <FileText className="w-4 h-4 mr-1.5" /> Gerar PDF
+                <Printer className="w-4 h-4 mr-1.5" /> Gerar PDF
               </Button>
               <Button variant="outline" size="sm" onClick={() => exportar('excel')}>
                 <Table2 className="w-4 h-4 mr-1.5" /> Excel
@@ -450,108 +571,177 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
             </div>
           </div>
 
+          {/* Grade única: um emissor por linha, editável inline */}
           <div className="border rounded-lg overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-700">
+            <table className="w-full text-left text-sm text-slate-700 min-w-[860px]">
               <thead className="bg-slate-50 text-slate-600 font-semibold border-b text-xs uppercase tracking-wider">
                 <tr>
-                  <th className="p-3">Seguradora</th>
+                  <th className="p-3">Emissor</th>
                   <th className="p-3">CNPJ</th>
                   <th className="p-3 text-right">Valor bruto</th>
                   <th className="p-3 text-right">ISS</th>
-                  <th className="p-3 text-right">Líquido</th>
-                  <th className="p-3">NF emitida</th>
-                  <th className="p-3">Observação</th>
+                  <th className="p-3 text-right">Valor líquido</th>
+                  <th className="p-3 text-center">Saiu na impressão</th>
                   <th className="p-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
-                      Carregando lançamentos…
+                    <td colSpan={7} className="text-center p-6 text-slate-500 text-sm">
+                      Carregando…
                     </td>
                   </tr>
                 ) : visiveis.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
-                      Nenhum lançamento nesta competência. Use “Novo lançamento” para registrar os
-                      valores do portal da seguradora.
+                    <td colSpan={7} className="text-center p-6 text-slate-500 text-sm">
+                      Nenhum emissor cadastrado. Use “Novo emissor” para cadastrar quem emite a nota
+                      fiscal — depois é só preencher os valores direto na linha.
                     </td>
                   </tr>
                 ) : (
-                  visiveis.map((l) => (
-                    <tr key={l.id} className="hover:bg-slate-50/70 transition-colors">
-                      <td className="p-3 font-semibold text-slate-900">
-                        {nomeSeguradora(l.seguradora)}
-                      </td>
-                      <td className="p-3 text-slate-600">{cnpjSeguradora(l.seguradora) || '—'}</td>
-                      <td className="p-3 text-right">{formatCurrency(l.valor_bruto)}</td>
-                      <td className="p-3 text-right">{formatCurrency(l.valor_iss)}</td>
-                      <td className="p-3 text-right font-semibold">
-                        {formatCurrency(l.valor_liquido)}
-                      </td>
-                      <td className="p-3">
-                        <div className="flex items-center gap-2">
-                          <Switch
-                            checked={l.nf_emitida}
-                            aria-label={`Alternar NF emitida de ${nomeSeguradora(l.seguradora)}`}
-                            onCheckedChange={() => handleToggleEmitida(l)}
-                          />
-                          {l.nf_emitida ? (
-                            <Badge className="bg-green-100 text-green-800 hover:bg-green-100">
-                              NF EMITIDA
-                              {l.data_emissao_nf
-                                ? ` em ${formatDateDisplay(l.data_emissao_nf)}`
-                                : ''}
-                            </Badge>
-                          ) : (
-                            <span className="text-xs text-slate-400">Pendente</span>
+                  visiveis.map((linha) => {
+                    const saving = savingRows.has(linha.emissor.id)
+                    const temLancamento = !!linha.lancamento
+                    return (
+                      <tr
+                        key={linha.emissor.id}
+                        className={
+                          temLancamento
+                            ? 'hover:bg-slate-50/70'
+                            : 'bg-slate-50/30 hover:bg-slate-50/70'
+                        }
+                      >
+                        <td className="p-2">
+                          <div className="font-semibold text-slate-900 leading-tight">
+                            {linha.emissor.nome}
+                          </div>
+                          {linha.emissor.ramo && (
+                            <div className="text-xs text-slate-500">{linha.emissor.ramo}</div>
                           )}
-                        </div>
-                      </td>
-                      <td className="p-3 text-slate-600 max-w-[220px] truncate">
-                        {l.observacao || '—'}
-                      </td>
-                      <td className="p-3 text-right">
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 text-blue-600 hover:text-blue-800"
-                            title="Editar lançamento"
-                            aria-label={`Editar lançamento de ${nomeSeguradora(l.seguradora)}`}
-                            onClick={() => {
-                              setEditing(l)
-                              setFormOpen(true)
+                        </td>
+                        <td className="p-2 text-slate-600 text-xs">{linha.emissor.cnpj || '—'}</td>
+                        <td className="p-2 text-right">
+                          <Input
+                            inputMode="decimal"
+                            className="h-8 w-[110px] text-right ml-auto"
+                            aria-label={`Valor bruto de ${linha.emissor.nome}`}
+                            placeholder="0,00"
+                            value={linha.bruto}
+                            onChange={(e) =>
+                              setDraftField(linha.emissor.id, 'bruto', e.target.value)
+                            }
+                            onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                ;(e.target as HTMLInputElement).blur()
+                              }
                             }}
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 text-red-600 hover:text-red-800"
-                            title="Excluir lançamento"
-                            aria-label={`Excluir lançamento de ${nomeSeguradora(l.seguradora)}`}
-                            onClick={() => setDeleteId(l.id)}
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                          />
+                        </td>
+                        <td className="p-2 text-right">
+                          <Input
+                            inputMode="decimal"
+                            className="h-8 w-[100px] text-right ml-auto"
+                            aria-label={`ISS de ${linha.emissor.nome}`}
+                            placeholder="0,00"
+                            value={linha.iss}
+                            onChange={(e) => setDraftField(linha.emissor.id, 'iss', e.target.value)}
+                            onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                ;(e.target as HTMLInputElement).blur()
+                              }
+                            }}
+                          />
+                        </td>
+                        <td className="p-2 text-right">
+                          <Input
+                            inputMode="decimal"
+                            className="h-8 w-[110px] text-right ml-auto"
+                            aria-label={`Valor líquido de ${linha.emissor.nome}`}
+                            placeholder="0,00"
+                            value={linha.liquido}
+                            onChange={(e) =>
+                              setDraftField(linha.emissor.id, 'liquido', e.target.value)
+                            }
+                            onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                ;(e.target as HTMLInputElement).blur()
+                              }
+                            }}
+                          />
+                        </td>
+                        <td className="p-2 text-center">
+                          <div className="flex items-center justify-center gap-2">
+                            <Checkbox
+                              checked={linha.saiuImpressao}
+                              disabled={saving}
+                              onCheckedChange={() => handleToggleImpressao(linha)}
+                              aria-label={`Marcar ${linha.emissor.nome} como saiu na impressão`}
+                            />
+                            {temLancamento && linha.saiuImpressao && (
+                              <span className="text-[10px] text-green-700 font-semibold uppercase">
+                                Imprimir
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-2 text-right">
+                          <div className="flex justify-end gap-1 items-center">
+                            {saving && (
+                              <span className="text-[10px] text-slate-400 mr-1" role="status">
+                                salvando…
+                              </span>
+                            )}
+                            {temLancamento && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 w-8 p-0 text-red-600 hover:text-red-800"
+                                title="Excluir lançamento"
+                                aria-label={`Excluir lançamento de ${linha.emissor.nome}`}
+                                onClick={() => setDeleteLancamentoId(linha.lancamento!.id)}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 w-8 p-0 text-slate-500 hover:text-slate-800"
+                              title="Editar emissor"
+                              aria-label={`Editar emissor ${linha.emissor.nome}`}
+                              onClick={() => {
+                                setEditingEmissor(linha.emissor)
+                                setEmissorFormOpen(true)
+                              }}
+                            >
+                              <FileText className="w-4 h-4" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })
                 )}
-                {visiveis.length > 0 && (
-                  <tr className="bg-slate-100 font-bold text-slate-900">
-                    <td className="p-3" colSpan={2}>
-                      Total da competência
-                    </td>
-                    <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
-                    <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
-                    <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
-                    <td className="p-3" colSpan={3} />
-                  </tr>
+                {visiveis.length > 0 && !loading && (
+                  <Fragment>
+                    <tr className="bg-slate-100 font-bold text-slate-900">
+                      <td className="p-3" colSpan={2}>
+                        Total {filtroEmissor !== 'all' ? '(filtro ativo)' : 'da competência'} —{' '}
+                        {totais.quantidade} lançamento(s)
+                      </td>
+                      <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
+                      <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
+                      <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
+                      <td className="p-3" colSpan={2} />
+                    </tr>
+                  </Fragment>
                 )}
               </tbody>
             </table>
@@ -559,19 +749,44 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
         </CardContent>
       </Card>
 
-      <LancamentoForm
-        open={formOpen}
+      <EmissorFormDialog
+        open={emissorFormOpen}
         onOpenChange={(open) => {
-          setFormOpen(open)
-          if (!open) setEditing(null)
+          setEmissorFormOpen(open)
+          if (!open) setEditingEmissor(null)
+          else loadData()
         }}
-        seguradoras={seguradoras}
-        competencia={competencia}
-        editing={editing}
-        onSubmit={handleSave}
+        editing={editingEmissor}
+        onSubmit={handleSalvarEmissor}
       />
 
-      <AlertDialog open={!!deleteId} onOpenChange={(open) => !open && setDeleteId(null)}>
+      <AlertDialog
+        open={!!deleteEmissorId}
+        onOpenChange={(open) => !open && setDeleteEmissorId(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Excluir emissor</AlertDialogTitle>
+            <AlertDialogDescription>
+              Excluir este emissor de nota fiscal? Se ele tiver lançamentos, a exclusão será negada.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-red-600 hover:bg-red-700"
+              onClick={handleDeleteEmissor}
+            >
+              Excluir
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={!!deleteLancamentoId}
+        onOpenChange={(open) => !open && setDeleteLancamentoId(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Confirmar exclusão</AlertDialogTitle>
@@ -581,7 +796,10 @@ export function NotasFiscaisTab({ seguradoras }: NotasFiscaisTabProps) {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancelar</AlertDialogCancel>
-            <AlertDialogAction className="bg-red-600 hover:bg-red-700" onClick={handleDelete}>
+            <AlertDialogAction
+              className="bg-red-600 hover:bg-red-700"
+              onClick={handleDeleteLancamento}
+            >
               Excluir
             </AlertDialogAction>
           </AlertDialogFooter>
