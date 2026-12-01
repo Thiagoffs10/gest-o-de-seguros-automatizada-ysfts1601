@@ -92,6 +92,15 @@ function anosDisponiveis(): number[] {
 
 const VAZIO = ''
 
+/** Ordem lógica de tabulação dentro de uma linha da grade. */
+const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido'] as const
+type NfCampo = (typeof NF_CAMPOS)[number]
+
+/** DOM id estável do input de um campo da linha de um emissor — usado pela navegação por teclado. */
+function idCampoNf(emissorId: string, campo: NfCampo): string {
+  return `nf-grade-${emissorId}-${campo}`
+}
+
 /** Mini-cadastro de emissor de NF (nome livre + ramo + CNPJ), dentro da própria aba. */
 function EmissorFormDialog({
   open,
@@ -256,6 +265,23 @@ export function NotasFiscaisTab() {
     }
   }, [competencia, toast])
 
+  /**
+   * Recarrega o estado DEPOIS de salvar, sem desmontar a grade.
+   * NUNCA usa setLoading(true): o "Carregando…" substitui a <tbody> inteira
+   * e destrói o input em edição (era isso que perdia o foco no Tab).
+   * Também não limpa o rascunho: o draft é a fonte do que o usuário digitou.
+   */
+  const loadSilencioso = useCallback(async () => {
+    try {
+      const [fechs, ems] = await Promise.all([getNfFechamentos(competencia), getNfEmissores()])
+      setEmissores(ems)
+      setFechamentos(fechs)
+    } catch {
+      // Silencioso de propósito: um erro aqui não pode interromper a digitação;
+      // o erro do upsert em si já é mostrado por quem chamou.
+    }
+  }, [competencia])
+
   useEffect(() => {
     loadData()
   }, [loadData])
@@ -268,9 +294,12 @@ export function NotasFiscaisTab() {
 
   const linhas: NfLinha[] = useMemo(() => {
     // Grade = ativos + inativos COM lançamento na competência selecionada.
+    // Ordena pelo NOME para que a navegação por teclado (TAB/setas) percorra as
+    // linhas sempre na mesma ordem, mesmo depois de um reload silencioso.
     const idsComLancamento = new Set(fechamentos.map((f) => f.emissor))
     return emissores
       .filter((e) => e.ativo || idsComLancamento.has(e.id))
+      .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
       .map((emissor) => {
         const lancamento = fechamentoByEmissor.get(emissor.id) || null
         const d = draft[emissor.id] || {}
@@ -339,6 +368,90 @@ export function NotasFiscaisTab() {
     setDraft((prev) => ({ ...prev, [emissorId]: { ...(prev[emissorId] || {}), [field]: value } }))
   }
 
+  /**
+   * Navegação por teclado da grade.
+   * TAB/Enter: próximo campo na ordem Nº NF → Emissão → Bruto → ISS → Líquido;
+   * do último campo pula para o primeiro campo da linha seguinte (visível).
+   * Seta ↑/↓: mesma coluna, linha de cima/baixo. Shift+TAB volta.
+   */
+  const moverFoco = (
+    e: { key: string; shiftKey: boolean; preventDefault: () => void },
+    emissorId: string,
+    campo: NfCampo,
+  ) => {
+    const colIdx = NF_CAMPOS.indexOf(campo)
+    const rowIdx = visiveis.findIndex((l) => l.emissor.id === emissorId)
+    if (rowIdx < 0) return
+    let nextRow = rowIdx
+    let nextCol = colIdx
+    if (e.key === 'Tab' && e.shiftKey) {
+      nextCol = colIdx - 1
+      if (nextCol < 0) {
+        nextCol = NF_CAMPOS.length - 1
+        nextRow = rowIdx - 1
+      }
+    } else if (e.key === 'Tab' || e.key === 'Enter') {
+      nextCol = colIdx + 1
+      if (nextCol >= NF_CAMPOS.length) {
+        nextCol = 0
+        nextRow = rowIdx + 1
+      }
+    } else if (e.key === 'ArrowDown') {
+      nextRow = rowIdx + 1
+    } else if (e.key === 'ArrowUp') {
+      nextRow = rowIdx - 1
+    } else {
+      return
+    }
+    if (nextRow < 0 || nextRow >= visiveis.length) return // TAB natural para fora da grade
+    e.preventDefault()
+    const alvo = document.getElementById(
+      idCampoNf(visiveis[nextRow].emissor.id, NF_CAMPOS[nextCol]),
+    )
+    alvo?.focus()
+  }
+
+  const onKeyDownCampo = (emissorId: string, campo: NfCampo) => (e: React.KeyboardEvent) => {
+    if (e.key === 'Tab' || e.key === 'Enter' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      moverFoco(e, emissorId, campo)
+    }
+  }
+
+  /**
+   * Depois de salvar, remove do rascunho SOMENTE os campos que continuam com o
+   * valor que foi salvo (eles passam a vir do banco, já formatados). Se o
+   * usuário seguiu digitando em outro campo da MESMA linha enquanto o upsert
+   * voava, esse campo continua no rascunho — nada do que ele digitou se perde.
+   */
+  const limparDraftSalvo = (linha: NfLinha) => {
+    const id = linha.emissor.id
+    setDraft((prev) => {
+      const atual = prev[id] || {}
+      const restante: NfDraftRow = { ...atual }
+      const salvos: Array<[keyof NfDraftRow, string]> = [
+        ['bruto', linha.bruto],
+        ['iss', linha.iss],
+        ['liquido', linha.liquido],
+        ['numeroNf', linha.numeroNf],
+        ['dataEmissao', linha.dataEmissao],
+        ['observacao', linha.observacao],
+      ]
+      let mudou = false
+      for (const [campo, valor] of salvos) {
+        if (restante[campo] !== undefined && restante[campo] === valor) {
+          delete restante[campo]
+          mudou = true
+        }
+      }
+      if (!mudou) return prev
+      if (Object.keys(restante).length === 0) {
+        const { [id]: _removido, ...outros } = prev
+        return outros
+      }
+      return { ...prev, [id]: restante }
+    })
+  }
+
   /** Salva (upsert) a linha: cria o lançamento se ainda não existir. */
   const handleSalvarLinha = async (linha: NfLinha) => {
     const bruto = parseCurrencyInput(linha.bruto)
@@ -347,12 +460,22 @@ export function NotasFiscaisTab() {
     const temValores = bruto > 0 || iss > 0 || liquido > 0
     const temMetadados =
       linha.numeroNf.trim() !== '' || linha.dataEmissao !== '' || linha.observacao.trim() !== ''
+    if (linha.lancamento) {
+      // Nada mudou desde o último save: não regrava nem dispara toast.
+      const igual =
+        linha.lancamento.valor_bruto === bruto &&
+        linha.lancamento.valor_iss === iss &&
+        linha.lancamento.valor_liquido === liquido &&
+        (linha.lancamento.numero_nf || '') === linha.numeroNf.trim() &&
+        (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao &&
+        (linha.lancamento.observacao || '') === linha.observacao
+      if (igual) return
+    } else if (!temValores && !temMetadados) {
+      // Nada digitado e sem lançamento: nada a fazer.
+      return
+    }
     setSavingRows((prev) => new Set(prev).add(linha.emissor.id))
     try {
-      if (!temValores && !temMetadados && !linha.lancamento) {
-        // Nada digitado e sem lançamento: nada a fazer.
-        return
-      }
       if (!temValores && linha.lancamento) {
         // Valores esvaziados: apaga o lançamento (linha volta a ficar em branco).
         await deleteNfFechamento(linha.lancamento.id)
@@ -368,10 +491,15 @@ export function NotasFiscaisTab() {
           data_emissao_nf: linha.dataEmissao || null,
           saiu_impressao: linha.saiuImpressao,
           observacao: linha.observacao,
+          nf_emitida: linha.lancamento?.nf_emitida ?? false,
         })
         toast({ title: `Lançamento de ${linha.emissor.nome} salvo` })
       }
-      await loadData()
+      // Recarrega SEM setLoading e sem limpar os outros rascunhos: o
+      // "Carregando…" substituía a <tbody> inteira e destruía o input em
+      // edição — era isso que fazia o TAB perder o foco.
+      await loadSilencioso()
+      limparDraftSalvo(linha)
     } catch (err) {
       toast({
         title: `Erro ao salvar ${linha.emissor.nome}`,
@@ -392,42 +520,32 @@ export function NotasFiscaisTab() {
     const novoEstado = !linha.saiuImpressao
     setSavingRows((prev) => new Set(prev).add(linha.emissor.id))
     try {
-      if (linha.lancamento) {
-        // Preserva os valores digitados no rascunho, se houver.
-        const bruto = parseCurrencyInput(linha.bruto)
-        const iss = parseCurrencyInput(linha.iss)
-        const liquido = parseCurrencyInput(linha.liquido)
-        const temValores = bruto > 0 || iss > 0 || liquido > 0
-        if (temValores) {
-          await upsertNfFechamento({
-            emissor: linha.emissor.id,
-            competencia,
-            valor_bruto: bruto,
-            valor_iss: iss,
-            valor_liquido: liquido,
-            numero_nf: linha.numeroNf.trim(),
-            data_emissao_nf: linha.dataEmissao || null,
-            saiu_impressao: novoEstado,
-            observacao: linha.observacao,
-          })
-        } else {
-          await updateNfFechamento(linha.lancamento.id, { saiu_impressao: novoEstado })
-        }
-      } else {
-        // Sem lançamento ainda: cria um zerado só para guardar a marcação.
-        await upsertNfFechamento({
-          emissor: linha.emissor.id,
-          competencia,
-          valor_bruto: 0,
-          valor_iss: 0,
-          valor_liquido: 0,
-          numero_nf: linha.numeroNf.trim(),
-          data_emissao_nf: linha.dataEmissao || null,
-          saiu_impressao: novoEstado,
-          observacao: linha.observacao,
-        })
+      const base = {
+        emissor: linha.emissor.id,
+        competencia,
+        valor_bruto: parseCurrencyInput(linha.bruto),
+        valor_iss: parseCurrencyInput(linha.iss),
+        valor_liquido: parseCurrencyInput(linha.liquido),
+        numero_nf: linha.numeroNf.trim(),
+        data_emissao_nf: linha.dataEmissao || null,
+        saiu_impressao: novoEstado,
+        observacao: linha.observacao,
+        nf_emitida: linha.lancamento?.nf_emitida ?? false,
       }
-      await loadData()
+      if (linha.lancamento && linha.lancamento.saiu_impressao === novoEstado) {
+        // Marcação já estava nesse estado: só garante os valores digitados
+        // (rascunho pode ter mudado desde o último save) e sai sem regravar.
+        const igual =
+          linha.lancamento.valor_bruto === base.valor_bruto &&
+          linha.lancamento.valor_iss === base.valor_iss &&
+          linha.lancamento.valor_liquido === base.valor_liquido &&
+          (linha.lancamento.numero_nf || '') === base.numero_nf &&
+          (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao &&
+          (linha.lancamento.observacao || '') === linha.observacao
+        if (igual) return
+      }
+      await upsertNfFechamento(base)
+      await loadSilencioso()
     } catch (err) {
       toast({
         title: `Erro ao marcar ${linha.emissor.nome}`,
@@ -706,6 +824,15 @@ export function NotasFiscaisTab() {
                               onCheckedChange={() => handleToggleImpressao(linha)}
                               title="Marcar como emitida"
                               aria-label={`Marcar ${linha.emissor.nome} como emitida`}
+                              onKeyDown={(e) => {
+                                // NAVEGAÇÃO ABAIXO: mantém o comportamento nativo do
+                                // checkbox — a barra de ESPAÇO marca/desmarca (Radix já
+                                // faz isso); apenas Enter não deve submeter nada.
+                                if (e.key === 'Enter') {
+                                  e.preventDefault()
+                                  handleToggleImpressao(linha)
+                                }
+                              }}
                             />
                             <div className="font-semibold text-slate-900 leading-tight">
                               {linha.emissor.nome}
@@ -723,6 +850,7 @@ export function NotasFiscaisTab() {
                         <td className="p-2 text-slate-600 text-xs">{linha.emissor.cnpj || '—'}</td>
                         <td className="p-2 text-center">
                           <Input
+                            id={idCampoNf(linha.emissor.id, 'numeroNf')}
                             className="h-8 w-[110px] text-center"
                             aria-label={`Número da NF de ${linha.emissor.nome}`}
                             placeholder="Ex.: 000123"
@@ -732,16 +860,12 @@ export function NotasFiscaisTab() {
                               setDraftField(linha.emissor.id, 'numeroNf', e.target.value)
                             }
                             onBlur={() => handleSalvarLinha(linha)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
-                                ;(e.target as HTMLInputElement).blur()
-                              }
-                            }}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'numeroNf')}
                           />
                         </td>
                         <td className="p-2 text-center">
                           <Input
+                            id={idCampoNf(linha.emissor.id, 'dataEmissao')}
                             type="date"
                             className="h-8 w-[140px]"
                             aria-label={`Data de emissão da NF de ${linha.emissor.nome}`}
@@ -750,10 +874,12 @@ export function NotasFiscaisTab() {
                               setDraftField(linha.emissor.id, 'dataEmissao', e.target.value)
                             }
                             onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'dataEmissao')}
                           />
                         </td>
                         <td className="p-2 text-right">
                           <Input
+                            id={idCampoNf(linha.emissor.id, 'bruto')}
                             inputMode="decimal"
                             className="h-8 w-[110px] text-right ml-auto"
                             aria-label={`Valor bruto de ${linha.emissor.nome}`}
@@ -763,16 +889,12 @@ export function NotasFiscaisTab() {
                               setDraftField(linha.emissor.id, 'bruto', e.target.value)
                             }
                             onBlur={() => handleSalvarLinha(linha)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
-                                ;(e.target as HTMLInputElement).blur()
-                              }
-                            }}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'bruto')}
                           />
                         </td>
                         <td className="p-2 text-right">
                           <Input
+                            id={idCampoNf(linha.emissor.id, 'iss')}
                             inputMode="decimal"
                             className="h-8 w-[100px] text-right ml-auto"
                             aria-label={`ISS de ${linha.emissor.nome}`}
@@ -780,16 +902,12 @@ export function NotasFiscaisTab() {
                             value={linha.iss}
                             onChange={(e) => setDraftField(linha.emissor.id, 'iss', e.target.value)}
                             onBlur={() => handleSalvarLinha(linha)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
-                                ;(e.target as HTMLInputElement).blur()
-                              }
-                            }}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'iss')}
                           />
                         </td>
                         <td className="p-2 text-right">
                           <Input
+                            id={idCampoNf(linha.emissor.id, 'liquido')}
                             inputMode="decimal"
                             className="h-8 w-[110px] text-right ml-auto"
                             aria-label={`Valor líquido de ${linha.emissor.nome}`}
@@ -799,12 +917,7 @@ export function NotasFiscaisTab() {
                               setDraftField(linha.emissor.id, 'liquido', e.target.value)
                             }
                             onBlur={() => handleSalvarLinha(linha)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault()
-                                ;(e.target as HTMLInputElement).blur()
-                              }
-                            }}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'liquido')}
                           />
                         </td>
                         <td className="p-2 text-right">
