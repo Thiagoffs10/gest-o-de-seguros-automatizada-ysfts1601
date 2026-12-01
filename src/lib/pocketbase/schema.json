@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-26T22:37:46.271Z",
+  "generatedAt": "2026-12-01T18:55:49.061Z",
   "collections": [
     {
       "name": "users",
@@ -3535,6 +3535,92 @@
       "indexes": [
         "CREATE INDEX idx_bday_logs_client_ano ON birthday_email_logs (client, ano)",
         "CREATE INDEX idx_bday_logs_data ON birthday_email_logs (data_envio)"
+      ]
+    },
+    {
+      "name": "nf_fechamentos",
+      "type": "base",
+      "apiRules": {
+        "list": "@request.auth.id != '' && (@request.auth.organization = '' || organization = @request.auth.organization)",
+        "view": "@request.auth.id != '' && (@request.auth.organization = '' || organization = @request.auth.organization)",
+        "create": "@request.auth.id != '' && (@request.auth.organization = '' || organization = @request.auth.organization)",
+        "update": "@request.auth.role = 'Admin' || @request.auth.role = 'Administrador' || (@request.auth.organization != '' && organization = @request.auth.organization)",
+        "delete": "@request.auth.role = 'Admin' || @request.auth.role = 'Administrador' || (@request.auth.organization != '' && organization = @request.auth.organization)"
+      },
+      "fields": [
+        {
+          "name": "organization",
+          "type": "relation",
+          "required": false,
+          "system": false,
+          "collectionRef": "organizations"
+        },
+        {
+          "name": "seguradora",
+          "type": "relation",
+          "required": true,
+          "system": false,
+          "collectionRef": "seguradoras"
+        },
+        {
+          "name": "competencia",
+          "type": "text",
+          "required": true,
+          "system": false
+        },
+        {
+          "name": "valor_bruto",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "valor_iss",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "valor_liquido",
+          "type": "number",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "data_emissao_nf",
+          "type": "date",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "nf_emitida",
+          "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "observacao",
+          "type": "text",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "created",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate"]
+        },
+        {
+          "name": "updated",
+          "type": "autodate",
+          "required": false,
+          "system": false,
+          "autodateTriggers": ["onCreate", "onUpdate"]
+        }
+      ],
+      "indexes": [
+        "CREATE UNIQUE INDEX idx_nf_fechamentos_org_seg_comp ON nf_fechamentos (organization, seguradora, competencia)"
       ]
     }
   ]

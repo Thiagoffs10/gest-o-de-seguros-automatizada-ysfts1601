@@ -521,6 +521,30 @@ export interface RecebimentoLegado {
   updated?: string
 }
 
+/**
+ * Fechamento MANUAL para emissão de Nota Fiscal (Financeiro → aba Notas Fiscais).
+ * Os valores são digitados pelo usuário conforme o portal da seguradora informa
+ * — NÃO são derivados das comissões do sistema.
+ * Uma linha por seguradora por competência ("MM/YYYY").
+ */
+export interface NfFechamento {
+  id: string
+  organization?: string
+  seguradora: string
+  competencia: string
+  valor_bruto: number
+  valor_iss: number
+  valor_liquido: number
+  nf_emitida: boolean
+  data_emissao_nf?: string
+  observacao?: string
+  created: string
+  updated: string
+  expand?: {
+    seguradora?: Seguradora
+  }
+}
+
 export interface FilterState {
   year?: string
   month?: string
