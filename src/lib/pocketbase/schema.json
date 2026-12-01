@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-01T19:24:49.045Z",
+  "generatedAt": "2026-12-01T19:38:38.645Z",
   "collections": [
     {
       "name": "users",
@@ -3634,6 +3634,12 @@
         {
           "name": "saiu_impressao",
           "type": "bool",
+          "required": false,
+          "system": false
+        },
+        {
+          "name": "numero_nf",
+          "type": "text",
           "required": false,
           "system": false
         }

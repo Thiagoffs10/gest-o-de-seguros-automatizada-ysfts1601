@@ -60,6 +60,8 @@ interface NfLinha {
   bruto: string
   iss: string
   liquido: string
+  numeroNf: string
+  dataEmissao: string // "YYYY-MM-DD" para o input date
   saiuImpressao: boolean
   observacao: string
 }
@@ -199,6 +201,7 @@ export function NotasFiscaisTab() {
     `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`,
   )
   const [filtroEmissor, setFiltroEmissor] = useState('all')
+  const [soPendentes, setSoPendentes] = useState(false)
   const [fechamentos, setFechamentos] = useState<NfFechamento[]>([])
   const [emissores, setEmissores] = useState<NfEmissor[]>([])
   const [loading, setLoading] = useState(true)
@@ -210,7 +213,9 @@ export function NotasFiscaisTab() {
   const [deleteLancamentoId, setDeleteLancamentoId] = useState<string | null>(null)
 
   // Rascunho de edição inline: chave = id do emissor; valor = linha digitada.
-  type NfDraftRow = Partial<Pick<NfLinha, 'bruto' | 'iss' | 'liquido' | 'observacao'>>
+  type NfDraftRow = Partial<
+    Pick<NfLinha, 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao' | 'observacao'>
+  >
   const [draft, setDraft] = useState<Record<string, NfDraftRow>>({})
 
   const loadData = useCallback(async () => {
@@ -269,6 +274,13 @@ export function NotasFiscaisTab() {
               : lancamento
                 ? formatCurrencyDisplay(lancamento.valor_liquido)
                 : VAZIO,
+          numeroNf: d.numeroNf !== undefined ? d.numeroNf : lancamento?.numero_nf || '',
+          dataEmissao:
+            d.dataEmissao !== undefined
+              ? d.dataEmissao
+              : lancamento?.data_emissao_nf
+                ? String(lancamento.data_emissao_nf).slice(0, 10)
+                : '',
           saiuImpressao: lancamento?.saiu_impressao ?? false,
           observacao: d.observacao !== undefined ? d.observacao : lancamento?.observacao || '',
         }
@@ -276,10 +288,12 @@ export function NotasFiscaisTab() {
     [emissores, fechamentoByEmissor, draft],
   )
 
-  const visiveis = useMemo(
-    () => (filtroEmissor === 'all' ? linhas : linhas.filter((l) => l.emissor.id === filtroEmissor)),
-    [linhas, filtroEmissor],
-  )
+  const visiveis = useMemo(() => {
+    let base =
+      filtroEmissor === 'all' ? linhas : linhas.filter((l) => l.emissor.id === filtroEmissor)
+    if (soPendentes) base = base.filter((l) => !l.saiuImpressao)
+    return base
+  }, [linhas, filtroEmissor, soPendentes])
 
   // Totais: SOMENTE linhas com lançamento (valores digitados) — não conta linha vazia.
   const totais = useMemo(() => {
@@ -295,7 +309,7 @@ export function NotasFiscaisTab() {
 
   const setDraftField = (
     emissorId: string,
-    field: 'bruto' | 'iss' | 'liquido' | 'observacao',
+    field: 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao' | 'observacao',
     value: string,
   ) => {
     setDraft((prev) => ({ ...prev, [emissorId]: { ...(prev[emissorId] || {}), [field]: value } }))
@@ -307,9 +321,11 @@ export function NotasFiscaisTab() {
     const iss = parseCurrencyInput(linha.iss)
     const liquido = parseCurrencyInput(linha.liquido)
     const temValores = bruto > 0 || iss > 0 || liquido > 0
+    const temMetadados =
+      linha.numeroNf.trim() !== '' || linha.dataEmissao !== '' || linha.observacao.trim() !== ''
     setSavingRows((prev) => new Set(prev).add(linha.emissor.id))
     try {
-      if (!temValores && !linha.lancamento) {
+      if (!temValores && !temMetadados && !linha.lancamento) {
         // Nada digitado e sem lançamento: nada a fazer.
         return
       }
@@ -324,6 +340,8 @@ export function NotasFiscaisTab() {
           valor_bruto: bruto,
           valor_iss: iss,
           valor_liquido: liquido,
+          numero_nf: linha.numeroNf.trim(),
+          data_emissao_nf: linha.dataEmissao || null,
           saiu_impressao: linha.saiuImpressao,
           observacao: linha.observacao,
         })
@@ -363,6 +381,8 @@ export function NotasFiscaisTab() {
             valor_bruto: bruto,
             valor_iss: iss,
             valor_liquido: liquido,
+            numero_nf: linha.numeroNf.trim(),
+            data_emissao_nf: linha.dataEmissao || null,
             saiu_impressao: novoEstado,
             observacao: linha.observacao,
           })
@@ -377,6 +397,8 @@ export function NotasFiscaisTab() {
           valor_bruto: 0,
           valor_iss: 0,
           valor_liquido: 0,
+          numero_nf: linha.numeroNf.trim(),
+          data_emissao_nf: linha.dataEmissao || null,
           saiu_impressao: novoEstado,
           observacao: linha.observacao,
         })
@@ -466,6 +488,7 @@ export function NotasFiscaisTab() {
       period: periodoDaCompetencia(competencia),
       emissorFiltro:
         filtroEmissor !== 'all' ? emissores.find((e) => e.id === filtroEmissor)?.nome : undefined,
+      somentePendentes: soPendentes,
     }
     if (tipo === 'pdf') {
       exportNfFechamentoPDF(dados)
@@ -546,6 +569,23 @@ export function NotasFiscaisTab() {
               </div>
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="nf-filtro-pendentes">Emissão</Label>
+              <div className="flex items-center gap-2 h-9 px-3 border rounded-md bg-white">
+                <Checkbox
+                  id="nf-filtro-pendentes"
+                  checked={soPendentes}
+                  onCheckedChange={(v) => setSoPendentes(v === true)}
+                  aria-label="Somente pendentes de impressão"
+                />
+                <label
+                  htmlFor="nf-filtro-pendentes"
+                  className="text-sm text-slate-700 cursor-pointer select-none whitespace-nowrap"
+                >
+                  Somente pendentes de impressão
+                </label>
+              </div>
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="nf-filtro-emissor">Filtrar por emissor</Label>
               <Select value={filtroEmissor} onValueChange={setFiltroEmissor}>
                 <SelectTrigger id="nf-filtro-emissor" className="lg:w-[220px]">
@@ -573,11 +613,13 @@ export function NotasFiscaisTab() {
 
           {/* Grade única: um emissor por linha, editável inline */}
           <div className="border rounded-lg overflow-x-auto">
-            <table className="w-full text-left text-sm text-slate-700 min-w-[860px]">
+            <table className="w-full text-left text-sm text-slate-700 min-w-[1180px]">
               <thead className="bg-slate-50 text-slate-600 font-semibold border-b text-xs uppercase tracking-wider">
                 <tr>
                   <th className="p-3">Emissor</th>
                   <th className="p-3">CNPJ</th>
+                  <th className="p-3 text-center">Nº da NF</th>
+                  <th className="p-3 text-center">Emissão da NF</th>
                   <th className="p-3 text-right">Valor bruto</th>
                   <th className="p-3 text-right">ISS</th>
                   <th className="p-3 text-right">Valor líquido</th>
@@ -588,13 +630,13 @@ export function NotasFiscaisTab() {
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={7} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
                       Carregando…
                     </td>
                   </tr>
                 ) : visiveis.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
                       Nenhum emissor cadastrado. Use “Novo emissor” para cadastrar quem emite a nota
                       fiscal — depois é só preencher os valores direto na linha.
                     </td>
@@ -621,6 +663,37 @@ export function NotasFiscaisTab() {
                           )}
                         </td>
                         <td className="p-2 text-slate-600 text-xs">{linha.emissor.cnpj || '—'}</td>
+                        <td className="p-2 text-center">
+                          <Input
+                            className="h-8 w-[110px] text-center"
+                            aria-label={`Número da NF de ${linha.emissor.nome}`}
+                            placeholder="Ex.: 000123"
+                            autoComplete="off"
+                            value={linha.numeroNf}
+                            onChange={(e) =>
+                              setDraftField(linha.emissor.id, 'numeroNf', e.target.value)
+                            }
+                            onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                ;(e.target as HTMLInputElement).blur()
+                              }
+                            }}
+                          />
+                        </td>
+                        <td className="p-2 text-center">
+                          <Input
+                            type="date"
+                            className="h-8 w-[140px]"
+                            aria-label={`Data de emissão da NF de ${linha.emissor.nome}`}
+                            value={linha.dataEmissao}
+                            onChange={(e) =>
+                              setDraftField(linha.emissor.id, 'dataEmissao', e.target.value)
+                            }
+                            onBlur={() => handleSalvarLinha(linha)}
+                          />
+                        </td>
                         <td className="p-2 text-right">
                           <Input
                             inputMode="decimal"
@@ -732,14 +805,19 @@ export function NotasFiscaisTab() {
                 {visiveis.length > 0 && !loading && (
                   <Fragment>
                     <tr className="bg-slate-100 font-bold text-slate-900">
-                      <td className="p-3" colSpan={2}>
-                        Total {filtroEmissor !== 'all' ? '(filtro ativo)' : 'da competência'} —{' '}
-                        {totais.quantidade} lançamento(s)
+                      <td className="p-3" colSpan={4}>
+                        Total{' '}
+                        {soPendentes
+                          ? '(somente pendentes de impressão)'
+                          : filtroEmissor !== 'all'
+                            ? '(filtro ativo)'
+                            : 'da competência'}{' '}
+                        — {totais.quantidade} lançamento(s)
                       </td>
                       <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
-                      <td className="p-3" colSpan={2} />
+                      <td className="p-3" colSpan={3} />
                     </tr>
                   </Fragment>
                 )}

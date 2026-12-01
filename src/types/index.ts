@@ -552,6 +552,8 @@ export interface NfFechamento {
   /** Legado: referência à seguradora em lançamentos antigos (opcional). */
   seguradora?: string
   competencia: string
+  /** Número da nota fiscal (registro manual, ex. "000123"). */
+  numero_nf?: string
   valor_bruto: number
   valor_iss: number
   valor_liquido: number

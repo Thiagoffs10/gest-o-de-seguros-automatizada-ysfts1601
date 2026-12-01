@@ -14,6 +14,7 @@ export interface NfEmissorResumo {
   valorLiquido: number
   saiuImpressao: boolean
   nfEmitida: boolean
+  numeroNf: string
   dataEmissao: string
   observacao: string
 }
@@ -24,6 +25,8 @@ export interface NfReportData {
   competencia: string // "MM/YYYY"
   period: DatePeriod
   emissorFiltro?: string
+  /** Quando true, o relatório mostra quem AINDA NÃO saiu na impressão. */
+  somentePendentes?: boolean
 }
 
 export function brl(value: number): string {
@@ -77,6 +80,7 @@ export function computeNfPorEmissor(
       existing.valorLiquido = round(existing.valorLiquido + (Number(f.valor_liquido) || 0))
       existing.saiuImpressao = existing.saiuImpressao || Boolean(f.saiu_impressao)
       existing.nfEmitida = existing.nfEmitida || Boolean(f.nf_emitida)
+      if (f.numero_nf && !existing.numeroNf) existing.numeroNf = f.numero_nf.trim()
       if (
         f.data_emissao_nf &&
         (!existing.dataEmissao || f.data_emissao_nf > existing.dataEmissao)
@@ -99,6 +103,7 @@ export function computeNfPorEmissor(
         valorLiquido: Number(f.valor_liquido) || 0,
         saiuImpressao: Boolean(f.saiu_impressao),
         nfEmitida: Boolean(f.nf_emitida),
+        numeroNf: (f.numero_nf || '').trim(),
         dataEmissao: f.data_emissao_nf ? formatBRDate(f.data_emissao_nf) : '',
         observacao: f.observacao || '',
       })
@@ -144,31 +149,46 @@ export function filtrarMarcadosImpressao(fechamentos: NfFechamento[]): NfFechame
 }
 
 export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
-  const marcados = filtrarMarcadosImpressao(data.fechamentos)
+  const marcados = data.somentePendentes
+    ? data.fechamentos.filter((f) => !f.saiu_impressao)
+    : filtrarMarcadosImpressao(data.fechamentos)
   const porEmissor = computeNfPorEmissor(marcados, data.emissores)
   const totais = computeNfTotais(marcados)
   const periodLabel = `${formatBRDate(data.period.start)} a ${formatBRDate(data.period.end)}`
   const compLabel = competenciaLabel(data.competencia)
 
   const summaryCards: SummaryCardItem[] = [
-    { label: 'Emissoras na impressão', value: String(porEmissor.length), variant: 'blue' },
+    {
+      label: data.somentePendentes ? 'Emissores pendentes' : 'Emissoras na impressão',
+      value: String(porEmissor.length),
+      variant: 'blue',
+    },
     { label: 'Valor Bruto Acumulado', value: brl(totais.bruto), variant: 'default' },
     { label: 'ISS Acumulado', value: brl(totais.iss), variant: 'amber' },
     { label: 'Valor Líquido Acumulado', value: brl(totais.liquido), variant: 'green' },
   ]
 
-  // Uma seção por emissor marcado: nome + ramo + CNPJ + data de emissão se houver.
+  // Uma seção por emissor marcado: nome + ramo + CNPJ + NF nº + data de emissão.
   const rows: Record<string, any>[] = []
   for (const r of porEmissor) {
+    const nfInfo =
+      r.numeroNf && r.dataEmissao
+        ? `NF nº ${r.numeroNf} — emitida em ${r.dataEmissao}`
+        : r.numeroNf
+          ? `NF nº ${r.numeroNf}`
+          : r.dataEmissao
+            ? `NF emitida em ${r.dataEmissao}`
+            : ''
     rows.push({
       _isGroupHeader: true,
       _groupTitle: `${r.nome}${r.ramo ? ` — ${r.ramo}` : ''}${r.cnpj ? ` — CNPJ ${r.cnpj}` : ''}${
-        r.dataEmissao ? `  NF emitida em ${r.dataEmissao}` : ''
+        nfInfo ? `  ${nfInfo}` : ''
       }`,
     })
     rows.push({
       emissor: r.nome,
       cnpj: r.cnpj || '—',
+      numero_nf: r.numeroNf || '—',
       valor_bruto: brl(r.valorBruto),
       valor_iss: brl(r.valorIss),
       valor_liquido: brl(r.valorLiquido),
@@ -180,6 +200,7 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
   const totalRow = {
     emissor: 'TOTAL ACUMULADO',
     cnpj: `${porEmissor.length} emissor(es)`,
+    numero_nf: '',
     valor_bruto: brl(totais.bruto),
     valor_iss: brl(totais.iss),
     valor_liquido: brl(totais.liquido),
@@ -189,12 +210,15 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
 
   await exportFinancialListingPDF({
     title: 'Fechamento para Emissão de Nota Fiscal',
-    subtitle: `Somente emissores marcados como "saiu na impressão" — competência ${compLabel}`,
+    subtitle: data.somentePendentes
+      ? `Somente emissores PENDENTES de impressão — competência ${compLabel}`
+      : `Somente emissores marcados como "saiu na impressão" — competência ${compLabel}`,
     periodLabel,
     summaryCards,
     columns: [
       { header: 'Emissor', dataKey: 'emissor', align: 'left' },
       { header: 'CNPJ', dataKey: 'cnpj', align: 'left' },
+      { header: 'Nº da NF', dataKey: 'numero_nf', align: 'center' },
       { header: 'Valor Bruto', dataKey: 'valor_bruto', align: 'right' },
       { header: 'ISS', dataKey: 'valor_iss', align: 'right' },
       { header: 'Valor Líquido', dataKey: 'valor_liquido', align: 'right' },
@@ -207,14 +231,18 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
     filters: data.emissorFiltro ? { emissor: data.emissorFiltro } : undefined,
     infoNotes: [
       'Valores informados manualmente pelo usuário — não derivados das comissões do sistema.',
-      'Inclui apenas os emissores marcados com "Saiu na impressão" na aba Notas Fiscais.',
+      data.somentePendentes
+        ? 'Inclui apenas os emissores AINDA NÃO marcados com "Saiu na impressão".'
+        : 'Inclui apenas os emissores marcados com "Saiu na impressão" na aba Notas Fiscais.',
     ],
     filename: `nf-fechamento-${data.competencia.replace('/', '-')}.pdf`,
   })
 }
 
 export function exportNfFechamentoExcel(data: NfReportData): void {
-  const marcados = filtrarMarcadosImpressao(data.fechamentos)
+  const marcados = data.somentePendentes
+    ? data.fechamentos.filter((f) => !f.saiu_impressao)
+    : filtrarMarcadosImpressao(data.fechamentos)
   const porEmissor = computeNfPorEmissor(marcados, data.emissores)
   const totais = computeNfTotais(marcados)
 
@@ -225,6 +253,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
         { header: 'Emissor', type: 'text' },
         { header: 'Ramo', type: 'text' },
         { header: 'CNPJ', type: 'text' },
+        { header: 'Nº da NF', type: 'text' },
         { header: 'Valor Bruto', type: 'currency' },
         { header: 'ISS', type: 'currency' },
         { header: 'Valor Líquido', type: 'currency' },
@@ -236,6 +265,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
           r.nome,
           r.ramo,
           r.cnpj,
+          r.numeroNf,
           r.valorBruto,
           r.valorIss,
           r.valorLiquido,
@@ -246,6 +276,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
           'TOTAL ACUMULADO',
           '',
           `${porEmissor.length} emissor(es)`,
+          '',
           totais.bruto,
           totais.iss,
           totais.liquido,

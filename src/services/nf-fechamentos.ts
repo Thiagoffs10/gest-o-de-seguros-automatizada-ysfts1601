@@ -8,6 +8,7 @@ export interface CreateNfFechamentoPayload {
   organization?: string
   emissor: string
   competencia: string // "MM/YYYY"
+  numero_nf?: string
   valor_bruto: number
   valor_iss: number
   valor_liquido: number
@@ -18,6 +19,7 @@ export interface CreateNfFechamentoPayload {
 }
 
 export interface UpdateNfFechamentoPayload {
+  numero_nf?: string
   valor_bruto?: number
   valor_iss?: number
   valor_liquido?: number
@@ -34,6 +36,7 @@ function toModel(rec: any): NfFechamento {
     emissor: rec.emissor || '',
     seguradora: rec.seguradora || '',
     competencia: rec.competencia || '',
+    numero_nf: rec.numero_nf || undefined,
     valor_bruto: Number(rec.valor_bruto) || 0,
     valor_iss: Number(rec.valor_iss) || 0,
     valor_liquido: Number(rec.valor_liquido) || 0,
@@ -79,6 +82,7 @@ export async function upsertNfFechamento(
     organization: orgId,
     emissor: payload.emissor,
     competencia: payload.competencia,
+    numero_nf: payload.numero_nf || '',
     valor_bruto: payload.valor_bruto,
     valor_iss: payload.valor_iss,
     valor_liquido: payload.valor_liquido,
