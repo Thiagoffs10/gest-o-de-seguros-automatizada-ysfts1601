@@ -104,11 +104,16 @@ function valorParaEdicao(v: number | string | undefined | null): string {
 }
 
 /**
- * Parser do campo de valor da grade — o INVERSO do formatarValorDigitando.
- * Valores formatados (sempre com vírgula — "R$ 8.844,37", "0,55") são lidos
- * normalmente. SEM vírgula, os dígitos são CENTAVOS (estilo caixa registradora
- * / terminal de cartão, pedido do usuário): "55" → 0,55, "555" → 5,55 — os
- * mesmos dígitos que formatarValorDigitando mostra enquanto digita.
+ * Parser do campo de valor da grade — o INVERSO de formatarValorDigitando /
+ * formatCurrencyDisplay. Valores formatados (SEMPRE com vírgula — "R$ 8.844,37",
+ * "R$ 0,00", "0,55") são lidos normalmente. A heurística SEM vírgula existe só
+ * para texto cru digitado/colado ("555" → 5,55): dígitos sozinhos são CENTAVOS
+ * (estilo caixa registradora, pedido do usuário).
+ * REGRA DE OURO: o estado dos campos de valor da grade é SEMPRE formatado com
+ * vírgula (setDraftField grava formatCurrencyDisplay/parseValorDigitado do texto
+ * formatado, e o onBlur do NfValorInput canoniza para "R$ x,xx") — então o
+ * recálculo do líquido e o salvamento lêem SEMPRE valores com vírgula, nunca
+ * dígitos crus: parseValorDigitado("555") sobre "R$ 555,00" leria R$ 5,55.
  */
 function parseValorDigitado(s: string): number {
   if (!s) return 0
@@ -512,9 +517,29 @@ export function NotasFiscaisTab() {
       // próprio líquido segue livre e é o que fica salvo. Se o ISS for zerado
       // ou limpo, o recálculo usa bruto − 0.
       if (field === 'bruto' || field === 'iss') {
-        const bruto = parseValorDigitado(field === 'bruto' ? value : novo.bruto || '')
-        const iss = parseValorDigitado(field === 'iss' ? value : novo.iss || '')
-        const liquidoCalculado = Math.round((bruto - iss) * 100) / 100
+        // BUG 0.0.273 (BRADESCO AUTO: bruto 901,39 + ISS 18,03 → líquido 18,03).
+        // Duas causas combinadas:
+        // 1) O cálculo lia o OUTRO campo só do RASCUNHO (novo.bruto/novo.iss).
+        //    Depois de cada save, limparDraftSalvo apaga o rascunho e o valor
+        //    passa a existir só no lançamento — digitar ISS depois do save do
+        //    bruto lia bruto = 0 e gravava no líquido −ISS ("R$ -18,03").
+        //    Correção: cair para o valor EFETIVO da linha (rascunho OU
+        //    lançamento, já mesclados no memo `linhas`).
+        // 2) Todo valor que entra no rascunho é NORMALIZADO antes
+        //    (parseValorDigitado → formatCurrencyDisplay): formato canônico
+        //    "R$ x,xx" (sempre com vírgula), então o parse do outro campo nunca
+        //    reinterpreta dígitos crus como centavos.
+        const linhaAtual = linhas.find((l) => l.emissor.id === emissorId)
+        if (field === 'bruto') {
+          novo.bruto = formatCurrencyDisplay(parseValorDigitado(value)) || 'R$ 0,00'
+        } else {
+          novo.iss = formatCurrencyDisplay(parseValorDigitado(value)) || 'R$ 0,00'
+        }
+        const bruto = parseValorDigitado(novo.bruto ?? linhaAtual?.bruto ?? '')
+        const iss = parseValorDigitado(novo.iss ?? linhaAtual?.iss ?? '')
+        // Bruto vazio/zerado: o líquido não vira o ISS negado — fica 0 até o
+        // bruto existir. Com bruto preenchido, líquido = bruto − ISS sempre.
+        const liquidoCalculado = bruto > 0 ? Math.round((bruto - iss) * 100) / 100 : 0
         novo.liquido = formatCurrencyDisplay(liquidoCalculado) || 'R$ 0,00'
       }
       return { ...prev, [emissorId]: novo }
