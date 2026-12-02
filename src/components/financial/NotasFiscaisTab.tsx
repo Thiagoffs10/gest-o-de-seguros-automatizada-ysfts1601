@@ -105,8 +105,10 @@ function valorParaEdicao(v: number | string | undefined | null): string {
 
 /**
  * Parser do campo de valor da grade — o INVERSO do formatarValorDigitando.
- * Aceita "R$ 8.844,37", "8.844,37", "8444,37" e dígitos soltos; SEM vírgula os
- * dígitos são reais inteiros ("55" → 55,00) — é assim que o usuário digita.
+ * Valores formatados (sempre com vírgula — "R$ 8.844,37", "0,55") são lidos
+ * normalmente. SEM vírgula, os dígitos são CENTAVOS (estilo caixa registradora
+ * / terminal de cartão, pedido do usuário): "55" → 0,55, "555" → 5,55 — os
+ * mesmos dígitos que formatarValorDigitando mostra enquanto digita.
  */
 function parseValorDigitado(s: string): number {
   if (!s) return 0
@@ -116,48 +118,38 @@ function parseValorDigitado(s: string): number {
     const n = Number(t.replace(/\./g, '').replace(',', '.'))
     return isFinite(n) ? Math.round(n * 100) / 100 : 0
   }
-  const n = Number(t.replace(/\./g, ''))
-  return isFinite(n) ? n : 0
+  const centavos = Number(t.replace(/\./g, ''))
+  return isFinite(centavos) ? centavos / 100 : 0
 }
 
 /**
- * Formata ENQUANTO DIGITA: só dígitos e uma vírgula (decimais), sem zeros à
- * esquerda — digitar "55" num campo vazio/zerado vira "55" (R$ 55,00), nunca
- * "0,0055". Com vírgula, aceita até 2 decimais ("8.844,3"). O "R$" entra no
- * onBlur, no formato salvo.
+ * Formata ENQUANTO DIGITA — estilo caixa registradora / terminal de cartão:
+ * os dígitos preenchem o valor da DIREITA para a ESQUERDA, começando pelos
+ * centavos. "5" → "R$ 0,05", "55" → "R$ 0,55", "555" → "R$ 5,55",
+ * "123456" → "R$ 1.234,56". Zeros à esquerda não se acumulam ("005" →
+ * "0,05") e tudo que não é dígito (o "R$ " atual, pontos e vírgulas) é
+ * ignorado — o valor acumulado é SEMPRE reconstruído dos dígitos.
  */
 function formatarValorDigitando(s: string): string {
-  const t = s.replace(/[^\d,]/g, '')
-  const virgulaIdx = t.indexOf(',')
-  const agrupar = (int: string) => int.replace(/\B(?=(\d{3})+(?!\d))/g, '.')
-  if (virgulaIdx >= 0) {
-    const int =
-      t
-        .slice(0, virgulaIdx)
-        .replace(/\./g, '')
-        .replace(/^0+(?=\d)/, '') || '0'
-    const dec = t
-      .slice(virgulaIdx + 1)
-      .replace(/,/g, '')
-      .slice(0, 2)
-    return dec !== '' ? `${agrupar(int)},${dec}` : `${agrupar(int)},`
-  }
-  const digits = t.replace(/\./g, '').replace(/^0+(?=\d)/, '')
-  if (!digits) return ''
-  return agrupar(digits)
+  const digitos = s.replace(/\D/g, '').replace(/^0+(?=\d)/, '')
+  if (!digitos) return ''
+  const centavos = digitos.padStart(3, '0')
+  const inteiro = centavos.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+  return `R$ ${inteiro},${centavos.slice(-2)}`
 }
 
 /**
- * Input monetário da grade (Valor Bruto / ISS / Valor Líquido).
+ * Input monetário da grade (Valor Bruto / ISS / Valor Líquido) — estilo caixa
+ * registradora / terminal de cartão.
  * - Campo sem valor aparece como "R$ 0,00";
  * - Ao receber foco — por clique OU pela navegação por teclado (Tab/Enter/
  *   setas via alvo.focus()) — seleciona APENAS a parte numérica (o prefixo
- *   "R$ " fica fora da seleção): digitar "55" substitui o "0,00" e vira
- *   "55,00", nunca agrega depois do zero nem apaga o R$;
- * - Campo com valor (ex. "R$ 8.844,38") seleciona o valor inteiro sem o R$;
- * - Digitação não acumula zeros à esquerda ("55" fica R$ 55,00, nunca 0,0055).
- * O onBlur normaliza o digitado para o formato salvo ("R$ 55,00") e continua
- * devolvendo o valor pelo onChange — o salvamento em si é quem chama (pai).
+ *   "R$ " fica fora da seleção): digitar por cima substitui o valor inteiro
+ *   sem tocar no R$;
+ * - Digitação preenche da DIREITA para a ESQUERDA: "5" → "R$ 0,05", "55" →
+ *   "R$ 0,55", "555" → "R$ 5,55", "123456" → "R$ 1.234,56";
+ * - onBlur normaliza para o formato salvo ("R$ 5,55") e continua devolvendo
+ *   o valor pelo onChange — o salvamento em si é quem chama (pai).
  */
 function NfValorInput({
   id,
@@ -213,7 +205,23 @@ function NfValorInput({
       disabled={disabled}
       aria-label={ariaLabel}
       value={value}
-      onChange={(e) => onChange(formatarValorDigitando(e.target.value))}
+      onChange={(e) => {
+        const novo = formatarValorDigitando(e.target.value)
+        onChange(novo)
+        // O valor é reconstruído dos dígitos (estilo registradora): o dígito
+        // que o usuário digitou entra sempre no FIM do valor formatado —
+        // sem isso o cursor ficaria no meio ("R$ |0,05") e a próxima tecla
+        // agregaria dígito no lugar errado.
+        requestAnimationFrame(() => {
+          const el = ref.current
+          if (!el || el.value !== novo) return
+          try {
+            el.setSelectionRange(novo.length, novo.length, 'forward')
+          } catch {
+            /* input sem seleção (raro) — ignora */
+          }
+        })
+      }}
       onFocus={selecionarValor}
       onMouseDown={(e) => {
         mouseDownPosRef.current = { x: e.clientX, y: e.clientY }
