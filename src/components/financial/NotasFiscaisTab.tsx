@@ -739,6 +739,62 @@ export function NotasFiscaisTab() {
     }
   }
 
+  /**
+   * "Marcar todos": alterna a flag "saiu na impressão" de TODAS as linhas
+   * VISÍVEIS (respeita emissor/pendentes/competência atuais). Se todas as
+   * visíveis já estão marcadas, DESMARCA todas — um único botão alternado.
+   * Cada linha com lançamento é atualizada; linha sem lançamento é CRIADA
+   * (upsert) já marcada. Preserva valores/nº NF/dados do rascunho não salvos,
+   * exatamente como o toggle individual. Um único reload silencioso no fim.
+   */
+  const handleMarcarTodos = async () => {
+    const alvoEstado = !visiveis.every((l) => l.saiuImpressao)
+    if (visiveis.length === 0) return
+    setSavingRows((prev) => {
+      const next = new Set(prev)
+      for (const l of visiveis) next.add(l.emissor.id)
+      return next
+    })
+    try {
+      for (const linha of visiveis) {
+        // Upsert: atualiza quem já tem lançamento, CRIA para quem não tem —
+        // sempre no estado alvo e com os valores do rascunho (nada digitado
+        // se perde no lote).
+        await upsertNfFechamento({
+          emissor: linha.emissor.id,
+          competencia,
+          valor_bruto: parseValorDigitado(linha.bruto),
+          valor_iss: parseValorDigitado(linha.iss),
+          valor_liquido: parseValorDigitado(linha.liquido),
+          numero_nf: linha.numeroNf.trim(),
+          data_emissao_nf: linha.dataEmissao || null,
+          saiu_impressao: alvoEstado,
+          observacao: linha.observacao,
+          nf_emitida: linha.lancamento?.nf_emitida ?? false,
+        })
+      }
+      toast({
+        title: alvoEstado
+          ? `${visiveis.length} emissor(es) marcados para impressão`
+          : `${visiveis.length} emissor(es) desmarcados`,
+      })
+      await loadSilencioso()
+    } catch (err) {
+      toast({
+        title: 'Erro ao marcar emissores em lote',
+        description: getErrorMessage(err),
+        variant: 'destructive',
+      })
+      await loadSilencioso()
+    } finally {
+      setSavingRows((prev) => {
+        const next = new Set(prev)
+        for (const l of visiveis) next.delete(l.emissor.id)
+        return next
+      })
+    }
+  }
+
   const handleReativarEmissor = async (emissor: NfEmissor) => {
     try {
       await updateNfEmissor(emissor.id, { ativo: true })

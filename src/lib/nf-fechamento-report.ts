@@ -159,7 +159,7 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
 
   const summaryCards: SummaryCardItem[] = [
     {
-      label: data.somentePendentes ? 'Emissores pendentes' : 'Emissoras na impressão',
+      label: data.somentePendentes ? 'Emissores pendentes' : 'Emissores na impressão',
       value: String(porEmissor.length),
       variant: 'blue',
     },
@@ -168,46 +168,28 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
     { label: 'Valor Líquido Acumulado', value: brl(totais.liquido), variant: 'green' },
   ]
 
-  // Uma seção por emissor marcado: nome + ramo + CNPJ + NF nº + data de emissão.
-  const rows: Record<string, any>[] = []
-  for (const r of porEmissor) {
-    const nfInfo =
-      r.numeroNf && r.dataEmissao
-        ? `NF nº ${r.numeroNf} — emitida em ${r.dataEmissao}`
-        : r.numeroNf
-          ? `NF nº ${r.numeroNf}`
-          : r.dataEmissao
-            ? `NF emitida em ${r.dataEmissao}`
-            : ''
-    rows.push({
-      _isGroupHeader: true,
-      _groupTitle: `${r.nome}${r.ramo ? ` — ${r.ramo}` : ''}${r.cnpj ? ` — CNPJ ${r.cnpj}` : ''}${
-        nfInfo ? `  ${nfInfo}` : ''
-      }`,
-    })
-    rows.push({
-      emissor: r.nome,
-      cnpj: r.cnpj || '—',
-      numero_nf: r.numeroNf || '—',
-      valor_bruto: brl(r.valorBruto),
-      valor_iss: brl(r.valorIss),
-      valor_liquido: brl(r.valorLiquido),
-      data_emissao: r.dataEmissao || '—',
-      observacao: r.observacao || '',
-    })
-  }
+  // Tabela ÚNICA e plana: uma linha por emissor lançado, sem linhas de grupo
+  // (o nome/CNPJ repetidos abaixo do grupo eram redundantes). Colunas na ordem
+  // pedida: Emissor, CNPJ, Nº da NF, Data da NF, Comissão Bruta, ISS, Líquida.
+  const rows: Record<string, any>[] = porEmissor.map((r) => ({
+    emissor: r.nome,
+    cnpj: r.cnpj || '—',
+    numero_nf: r.numeroNf || '—',
+    data_nf: r.dataEmissao || '—',
+    valor_bruto: brl(r.valorBruto),
+    valor_iss: brl(r.valorIss),
+    valor_liquido: brl(r.valorLiquido),
+  }))
 
   const totalRow = {
     emissor: 'TOTAL ACUMULADO',
     cnpj: `${porEmissor.length} emissor(es)`,
     numero_nf: '',
+    data_nf: '',
     valor_bruto: brl(totais.bruto),
     valor_iss: brl(totais.iss),
     valor_liquido: brl(totais.liquido),
-    data_emissao: '',
-    observacao: '',
   }
-
   await exportFinancialListingPDF({
     title: 'Fechamento para Emissão de Nota Fiscal',
     subtitle: data.somentePendentes
@@ -219,11 +201,10 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
       { header: 'Emissor', dataKey: 'emissor', align: 'left' },
       { header: 'CNPJ', dataKey: 'cnpj', align: 'left' },
       { header: 'Nº da NF', dataKey: 'numero_nf', align: 'center' },
-      { header: 'Valor Bruto', dataKey: 'valor_bruto', align: 'right' },
+      { header: 'Data da NF', dataKey: 'data_nf', align: 'center' },
+      { header: 'Comissão Bruta', dataKey: 'valor_bruto', align: 'right' },
       { header: 'ISS', dataKey: 'valor_iss', align: 'right' },
-      { header: 'Valor Líquido', dataKey: 'valor_liquido', align: 'right' },
-      { header: 'Emissão da NF', dataKey: 'data_emissao', align: 'center' },
-      { header: 'Observação', dataKey: 'observacao', align: 'left' },
+      { header: 'Comissão Líquida', dataKey: 'valor_liquido', align: 'right' },
     ],
     rows,
     totalRow,
@@ -251,37 +232,31 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
       name: 'Notas Fiscais',
       columns: [
         { header: 'Emissor', type: 'text' },
-        { header: 'Ramo', type: 'text' },
         { header: 'CNPJ', type: 'text' },
         { header: 'Nº da NF', type: 'text' },
-        { header: 'Valor Bruto', type: 'currency' },
+        { header: 'Data da NF', type: 'text' },
+        { header: 'Comissão Bruta', type: 'currency' },
         { header: 'ISS', type: 'currency' },
-        { header: 'Valor Líquido', type: 'currency' },
-        { header: 'Data de Emissão', type: 'text' },
-        { header: 'Observação', type: 'text' },
+        { header: 'Comissão Líquida', type: 'currency' },
       ],
       rows: [
         ...porEmissor.map((r) => [
           r.nome,
-          r.ramo,
           r.cnpj,
           r.numeroNf,
+          r.dataEmissao,
           r.valorBruto,
           r.valorIss,
           r.valorLiquido,
-          r.dataEmissao,
-          r.observacao,
         ]),
         [
           'TOTAL ACUMULADO',
-          '',
           `${porEmissor.length} emissor(es)`,
+          '',
           '',
           totais.bruto,
           totais.iss,
           totais.liquido,
-          '',
-          '',
         ],
       ],
     },
