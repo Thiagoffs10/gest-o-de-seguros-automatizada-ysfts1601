@@ -1,6 +1,6 @@
 import { NfEmissor, NfFechamento } from '@/types'
 import { DatePeriod, formatBRDate, computePeriod } from '@/lib/date-filter'
-import { exportFinancialListingPDF, SummaryCardItem } from '@/lib/financial-pdf'
+import { exportFinancialListingPDF, italicPart, SummaryCardItem } from '@/lib/financial-pdf'
 import { downloadMultiSheetXlsx, ExcelSheet } from '@/lib/excel-export'
 import { formatCurrency } from '@/lib/utils'
 
@@ -171,8 +171,9 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
   // Tabela ÚNICA e plana: uma linha por emissor lançado, sem linhas de grupo
   // (o nome/CNPJ repetidos abaixo do grupo eram redundantes). Colunas na ordem
   // pedida: Emissor, CNPJ, Nº da NF, Data da NF, Comissão Bruta, ISS, Líquida.
+  // Emissor: "NOME - ramo" com o ramo em itálico (sem traço quando não há ramo).
   const rows: Record<string, any>[] = porEmissor.map((r) => ({
-    emissor: r.nome,
+    emissor: r.ramo ? `${r.nome} - ${italicPart(r.ramo)}` : r.nome,
     cnpj: r.cnpj || '—',
     numero_nf: r.numeroNf || '—',
     data_nf: r.dataEmissao || '—',

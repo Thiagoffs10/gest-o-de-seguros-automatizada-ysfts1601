@@ -19,6 +19,27 @@ export interface ActiveFiltersContext {
   status?: string
 }
 
+// Marca um trecho de célula para ser desenhado em itálico (usado, ex., no ramo
+// do emissor no relatório de NF: "BRADESCO - «Vida»"). Sem trecho marcado, a
+// célula sai como texto simples.
+export function italicPart(text: string): string {
+  return `«${text}»`
+}
+
+/** Extrai o trecho marcado com «...» de uma célula (null se não houver). */
+function extractItalicSuffix(value: string): { main: string; suffix: string } | null {
+  const match = value.match(/^(.*)«(.*)»(.*)$/s)
+  if (!match) return null
+  return { main: `${match[1]}${match[2]}`.trimEnd(), suffix: match[3] }
+}
+
+/** Largura em mm de um texto na fonte/tamanho atuais do doc. */
+function textWidth(doc: jsPDF, text: string, fontSize: number, fontStyle: string): number {
+  doc.setFont('helvetica', fontStyle)
+  doc.setFontSize(fontSize)
+  return doc.getTextWidth(text)
+}
+
 export interface FinancialPDFOptions {
   title: string
   subtitle?: string
@@ -344,6 +365,67 @@ export async function exportFinancialListingPDF(options: FinancialPDFOptions) {
     })
   })
 
+  // Trecho "«itálico»" (ramo do emissor): texto normal + sufixo em fonte itálica.
+  // Reproduz a fórmula de posicionamento do autoTable (getTextPos + autoTableText)
+  // para o sufixo sair colado ao fim do texto desenhado, alinhado como a célula.
+  const drawItalicSuffix = (cell: any, column: { dataKey: string } | undefined, raw: string) => {
+    if (!column) return
+    const parts = extractItalicSuffix(raw)
+    if (!parts || !parts.suffix) return
+    const full = `${parts.main}${parts.suffix}`
+    const fontSize = cell.styles.fontSize || 7.2
+    const mainWidth = textWidth(doc, parts.main, fontSize, 'normal')
+
+    // Mesma conta de y do autoTableText (valign "top" do tema grid):
+    const physLineHeight = 1.15
+    const k = doc.internal.scaleFactor
+    const fontSizeInMm = doc.getFontSize() / k
+    doc.setFontSize(fontSize)
+    let y = cell.y + cell.padding('top')
+    y += fontSizeInMm * (2 - physLineHeight)
+    if (cell.styles.valign === 'middle')
+      y -=
+        0.5 * fontSizeInMm * (doc.getLineHeightFactor ? doc.getLineHeightFactor() : physLineHeight)
+    if (cell.styles.valign === 'bottom')
+      y -= fontSizeInMm * (doc.getLineHeightFactor ? doc.getLineHeightFactor() : physLineHeight)
+
+    const padding = cell.padding('left') + cell.padding('right')
+    const avail = cell.width - padding
+    let x = cell.x + cell.padding('left')
+    if (cell.styles.halign === 'right') x = cell.x + cell.width - cell.padding('right') - mainWidth
+    else if (cell.styles.halign === 'center') x = cell.x + (cell.width - mainWidth) / 2
+    else x = cell.x + cell.padding('left')
+
+    const maxWidth = Math.ceil(avail)
+    let finalMain = parts.main
+    let finalFull = full
+    if (mainWidth > maxWidth) {
+      finalFull = truncateToWidth(doc, full, fontSize, maxWidth)
+      finalMain = truncateToWidth(
+        doc,
+        parts.main,
+        fontSize,
+        maxWidth -
+          textWidth(doc, finalFull, fontSize, 'italic') +
+          textWidth(doc, parts.suffix, fontSize, 'italic'),
+      )
+    }
+
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(fontSize)
+    doc.setTextColor(
+      cell.styles.textColor?.[0] ?? 30,
+      cell.styles.textColor?.[1] ?? 41,
+      cell.styles.textColor?.[2] ?? 59,
+    )
+    doc.text(finalMain, x, y)
+    const xItalic = x + textWidth(doc, finalMain, fontSize, 'normal')
+    doc.setFont('helvetica', 'italic')
+    doc.text(finalFull.slice(finalMain.length), xItalic, y)
+    // A parte itálica já foi desenhada: esconde o texto original da célula.
+    cell.text = ['']
+  }
+
   // Linha de total consolidado no fim
   const footRows: RowInput[] = []
   if (options.totalRow) {
@@ -396,6 +478,18 @@ export async function exportFinancialListingPDF(options: FinancialPDFOptions) {
       fillColor: [248, 250, 252], // slate-50
     },
     columnStyles,
+    // Células com trecho «...» são redesenhadas com o sufixo em itálico
+    // (o texto original é zerado antes de o autoTable desenhar).
+    willDrawCell: (data: any) => {
+      // Apenas corpo (grupo/subtotal/total já são tratados fora) com trecho «...»
+      if (data.section !== 'body') return
+      const column = options.columns[data.column.index]
+      const raw = options.rows[data.row.index]?.[column?.dataKey]
+      const value = raw !== undefined && raw !== null ? String(raw) : ''
+      if (value.includes('«')) {
+        drawItalicSuffix(data.cell, column, value)
+      }
+    },
     didDrawPage: (data) => {
       // Rodapé da página
       const pageStr = `Página ${data.pageNumber}`
