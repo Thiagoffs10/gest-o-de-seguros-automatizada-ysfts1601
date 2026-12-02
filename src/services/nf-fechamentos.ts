@@ -93,16 +93,30 @@ export async function upsertNfFechamento(
   }
 
   // Uma linha por emissor por competência: se já existir, atualiza.
+  // A criação tem retry update: se outro save (ou o mesmo onBlur em dobrado)
+  // criar o lançamento entre a consulta e o create, o índice único
+  // (organization, emissor, competencia) nega o create — em vez de estourar
+  // "Value must be unique" para o usuário, refaz a busca e atualiza.
   const escapedComp = payload.competencia.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   const inner = `emissor="${payload.emissor}" && competencia="${escapedComp}"`
   const filter = withOrgFilter(inner)
-  const existing = await pb.collection(COLLECTION).getList(1, 1, { filter })
-  if (existing.items.length > 0) {
-    const rec = await pb.collection(COLLECTION).update(existing.items[0].id, data)
-    return toModel(rec)
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
+    const existing = await pb.collection(COLLECTION).getList(1, 1, { filter })
+    if (existing.items.length > 0) {
+      const rec = await pb.collection(COLLECTION).update(existing.items[0].id, data)
+      return toModel(rec)
+    }
+    try {
+      const rec = await pb.collection(COLLECTION).create(data)
+      return toModel(rec)
+    } catch (err: any) {
+      const msg = typeof err?.response === 'object' ? JSON.stringify(err.response) : String(err)
+      const unica = err?.status === 400 && /must be unique|unique/i.test(msg)
+      if (!unica || tentativa > 0) throw err
+    }
   }
-  const rec = await pb.collection(COLLECTION).create(data)
-  return toModel(rec)
+  // Inalcançável (o loop sempre retorna ou lança), mas o TypeScript exige.
+  throw new Error('Falha ao salvar lançamento de nota fiscal')
 }
 
 export async function updateNfFechamento(

@@ -501,7 +501,24 @@ export function NotasFiscaisTab() {
     field: 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao' | 'observacao',
     value: string,
   ) => {
-    setDraft((prev) => ({ ...prev, [emissorId]: { ...(prev[emissorId] || {}), [field]: value } }))
+    setDraft((prev) => {
+      const anterior = prev[emissorId] || {}
+      const novo: NfDraftRow = { ...anterior, [field]: value }
+      // PREENCHIMENTO AUTOMÁTICO DO VALOR LÍQUIDO — comportamento escolhido:
+      // o líquido é SEMPRE o default bruto − ISS enquanto o usuário edita bruto
+      // ou ISS. Se ele personalizou o líquido (digitou por cima), a edição NÃO
+      // é preservada quando bruto/ISS mudam de novo: mudar bruto ou ISS
+      // recalcula o líquido de novo (o cálculo é o default). Digitar no
+      // próprio líquido segue livre e é o que fica salvo. Se o ISS for zerado
+      // ou limpo, o recálculo usa bruto − 0.
+      if (field === 'bruto' || field === 'iss') {
+        const bruto = parseValorDigitado(field === 'bruto' ? value : novo.bruto || '')
+        const iss = parseValorDigitado(field === 'iss' ? value : novo.iss || '')
+        const liquidoCalculado = Math.round((bruto - iss) * 100) / 100
+        novo.liquido = formatCurrencyDisplay(liquidoCalculado) || 'R$ 0,00'
+      }
+      return { ...prev, [emissorId]: novo }
+    })
   }
 
   /**

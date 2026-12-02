@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-02T03:25:48.160Z",
+  "generatedAt": "2026-12-02T03:37:42.510Z",
   "collections": [
     {
       "name": "users",
@@ -3644,9 +3644,7 @@
           "system": false
         }
       ],
-      "indexes": [
-        "CREATE UNIQUE INDEX idx_nf_fechamentos_org_seg_comp ON nf_fechamentos (organization, seguradora, competencia)"
-      ]
+      "indexes": []
     },
     {
       "name": "nf_emissores",
