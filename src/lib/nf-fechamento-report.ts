@@ -240,6 +240,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
         { header: 'Comissão Bruta', type: 'currency' },
         { header: 'ISS', type: 'currency' },
         { header: 'Comissão Líquida', type: 'currency' },
+        { header: 'Observação', type: 'text' },
       ],
       rows: [
         ...porEmissor.map((r) => [
@@ -250,6 +251,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
           r.valorBruto,
           r.valorIss,
           r.valorLiquido,
+          r.observacao,
         ]),
         [
           'TOTAL ACUMULADO',
@@ -259,6 +261,7 @@ export function exportNfFechamentoExcel(data: NfReportData): void {
           totais.bruto,
           totais.iss,
           totais.liquido,
+          '',
         ],
       ],
     },

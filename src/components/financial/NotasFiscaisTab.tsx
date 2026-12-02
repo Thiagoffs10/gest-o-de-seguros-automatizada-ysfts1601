@@ -259,7 +259,7 @@ function NfValorInput({
 }
 
 /** Ordem lógica de tabulação dentro de uma linha da grade. */
-const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido'] as const
+const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido', 'observacao'] as const
 type NfCampo = (typeof NF_CAMPOS)[number]
 
 /** DOM id estável do input de um campo da linha de um emissor — usado pela navegação por teclado. */
@@ -1050,19 +1050,20 @@ export function NotasFiscaisTab() {
                   <th className="p-3 text-right">Valor bruto</th>
                   <th className="p-3 text-right">ISS</th>
                   <th className="p-3 text-right">Valor líquido</th>
+                  <th className="p-3">Observação</th>
                   <th className="p-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
                       Carregando…
                     </td>
                   </tr>
                 ) : visiveis.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
                       Nenhum emissor nesta competência. Use “Novo emissor” para cadastrar quem emite
                       a nota fiscal — depois é só preencher os valores direto na linha.
                     </td>
@@ -1174,6 +1175,22 @@ export function NotasFiscaisTab() {
                             onKeyDown={onKeyDownCampo(linha.emissor.id, 'liquido')}
                           />
                         </td>
+                        <td className="p-2">
+                          <Input
+                            id={idCampoNf(linha.emissor.id, 'observacao')}
+                            className="h-8 w-[220px] max-w-full"
+                            aria-label={`Observação da NF de ${linha.emissor.nome}`}
+                            placeholder="Detalhe da nota (opcional)"
+                            autoComplete="off"
+                            value={linha.observacao}
+                            title={linha.observacao.length > 40 ? linha.observacao : undefined}
+                            onChange={(e) =>
+                              setDraftField(linha.emissor.id, 'observacao', e.target.value)
+                            }
+                            onBlur={() => handleSalvarLinha(linha)}
+                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'observacao')}
+                          />
+                        </td>
                         <td className="p-2 text-right">
                           <div className="flex justify-end gap-1 items-center">
                             {saving && (
@@ -1227,7 +1244,8 @@ export function NotasFiscaisTab() {
                       <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
-                      <td className="p-3" colSpan={2} />
+                      <td className="p-3" />
+                      <td className="p-3" />
                     </tr>
                   </Fragment>
                 )}
