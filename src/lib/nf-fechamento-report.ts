@@ -171,7 +171,8 @@ export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
   // Tabela ÚNICA e plana: uma linha por emissor lançado, sem linhas de grupo
   // (o nome/CNPJ repetidos abaixo do grupo eram redundantes). Colunas na ordem
   // pedida: Emissor, CNPJ, Nº da NF, Data da NF, Comissão Bruta, ISS, Líquida.
-  // Emissor: "NOME - ramo" com o ramo em itálico (sem traço quando não há ramo).
+  // Emissor: "NOME - «ramo»" → nome em negrito + ramo em itálico menor/cinza
+  // (o PDF genérico remove os marcadores «» — nunca aparecem no arquivo).
   const rows: Record<string, any>[] = porEmissor.map((r) => ({
     emissor: r.ramo ? `${r.nome} - ${italicPart(r.ramo)}` : r.nome,
     cnpj: r.cnpj || '—',
