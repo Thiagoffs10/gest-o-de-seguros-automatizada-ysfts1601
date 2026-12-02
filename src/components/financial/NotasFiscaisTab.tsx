@@ -1,5 +1,15 @@
 import { Fragment, useState, useCallback, useEffect, useMemo, useRef } from 'react'
-import { Plus, Trash2, FileText, Table2, Receipt, Printer, ChevronDown } from 'lucide-react'
+import {
+  Plus,
+  Trash2,
+  FileText,
+  Table2,
+  Receipt,
+  Printer,
+  ChevronDown,
+  CheckSquare,
+  Square,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -999,6 +1009,26 @@ export function NotasFiscaisTab() {
               </Select>
             </div>
             <div className="flex gap-2 lg:ml-auto">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleMarcarTodos}
+                disabled={loading || visiveis.length === 0 || savingRows.size > 0}
+                aria-label={
+                  visiveis.length > 0 && visiveis.every((l) => l.saiuImpressao)
+                    ? 'Desmarcar todas as linhas visíveis'
+                    : 'Marcar todas as linhas visíveis'
+                }
+              >
+                {visiveis.length > 0 && visiveis.every((l) => l.saiuImpressao) ? (
+                  <Square className="w-4 h-4 mr-1.5" />
+                ) : (
+                  <CheckSquare className="w-4 h-4 mr-1.5" />
+                )}
+                {visiveis.length > 0 && visiveis.every((l) => l.saiuImpressao)
+                  ? 'Desmarcar todos'
+                  : 'Marcar todos'}
+              </Button>
               <Button variant="outline" size="sm" onClick={() => exportar('pdf')}>
                 <Printer className="w-4 h-4 mr-1.5" /> Gerar PDF
               </Button>
