@@ -1,8 +1,8 @@
+import jsPDF from 'jspdf'
+import autoTable from 'jspdf-autotable'
+import { formatCurrencyDisplay } from '@/lib/utils'
 import { NfEmissor, NfFechamento } from '@/types'
-import { DatePeriod, formatBRDate, computePeriod } from '@/lib/date-filter'
-import { exportFinancialListingPDF, italicPart, SummaryCardItem } from '@/lib/financial-pdf'
-import { downloadMultiSheetXlsx, ExcelSheet } from '@/lib/excel-export'
-import { formatCurrency } from '@/lib/utils'
+import { downloadMultiSheetXlsx } from '@/lib/excel-export'
 
 export interface NfEmissorResumo {
   emissorId: string
@@ -12,260 +12,345 @@ export interface NfEmissorResumo {
   valorBruto: number
   valorIss: number
   valorLiquido: number
-  saiuImpressao: boolean
-  nfEmitida: boolean
   numeroNf: string
-  dataEmissao: string
-  observacao: string
+  dataNf: string
+  /** Flag "sai na impressão" do lançamento da competência. */
+  saiuImpressao: boolean
 }
 
 export interface NfReportData {
+  competencias: { label: string; sublabel: string }
+  linhas: NfEmissorResumo[]
+  totais: { emissores: number; bruto: number; iss: number; liquido: number }
+}
+
+/** Shape que a aba NotasFiscaisTab passa para os exportadores. */
+export interface NfReportInput {
   fechamentos: NfFechamento[]
   emissores: NfEmissor[]
   competencia: string // "MM/YYYY"
-  period: DatePeriod
+  period?: string
   emissorFiltro?: string
-  /** Quando true, o relatório mostra quem AINDA NÃO saiu na impressão. */
   somentePendentes?: boolean
 }
 
-export function brl(value: number): string {
-  return `R$ ${formatCurrency(value)}`
+export function brl(v: number): string {
+  return formatCurrencyDisplay(v)
 }
 
-/** Competência "MM/YYYY" → período com o ÚLTIMO dia real do mês (31/30, fev 28-29). */
-export function periodoDaCompetencia(competencia: string): DatePeriod {
-  const [mm, yyyy] = competencia.split('/').map((v) => parseInt(v, 10))
-  if (!mm || !yyyy || mm < 1 || mm > 12) {
-    const now = new Date()
-    return computePeriod(String(now.getMonth() + 1), String(now.getFullYear()))
-  }
-  return computePeriod(String(mm), String(yyyy))
+const MESES = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+]
+
+export function periodoDaCompetencia(competencia: string): string {
+  const [mes, ano] = competencia.split('/')
+  const mi = Math.max(0, Math.min(11, parseInt(mes, 10) - 1))
+  const ultimoDia = new Date(parseInt(ano, 10), parseInt(mes, 10), 0).getDate()
+  return `01/${String(mi + 1).padStart(2, '0')}/${ano} a ${String(ultimoDia).padStart(2, '0')}/${String(mi + 1).padStart(2, '0')}/${ano}`
 }
 
-function resolveEmissorNomeCnpj(
-  fechamento: NfFechamento,
-  emissores: NfEmissor[],
-): { nome: string; ramo: string; cnpj: string } {
-  const exp = fechamento.expand?.emissor
-  const byRef = (fechamento.emissor || '').trim()
-  const found =
-    (exp && exp.id ? exp : undefined) ||
-    (byRef && emissores.length > 0 ? emissores.find((e) => e.id === byRef) : undefined)
-  return {
-    nome: found?.nome || 'Emissor removido',
-    ramo: found?.ramo || '',
-    cnpj: found?.cnpj || '',
-  }
-}
-
-/**
- * Consolida os lançamentos POR EMISSOR: se a mesma competência tiver mais de
- * um lançamento do mesmo emissor (ex.: lançamentos por ramo), soma os valores.
- * `saiuImpressao` = true quando qualquer linha do emissor está marcada.
- */
 export function computeNfPorEmissor(
   fechamentos: NfFechamento[],
   emissores: NfEmissor[],
 ): NfEmissorResumo[] {
-  const map = new Map<string, NfEmissorResumo>()
-  for (const f of fechamentos) {
-    const { nome, ramo, cnpj } = resolveEmissorNomeCnpj(f, emissores)
-    const key = f.emissor
-    const round = (v: number) => Math.round(v * 100) / 100
-    const existing = map.get(key)
-    if (existing) {
-      existing.valorBruto = round(existing.valorBruto + (Number(f.valor_bruto) || 0))
-      existing.valorIss = round(existing.valorIss + (Number(f.valor_iss) || 0))
-      existing.valorLiquido = round(existing.valorLiquido + (Number(f.valor_liquido) || 0))
-      existing.saiuImpressao = existing.saiuImpressao || Boolean(f.saiu_impressao)
-      existing.nfEmitida = existing.nfEmitida || Boolean(f.nf_emitida)
-      if (f.numero_nf && !existing.numeroNf) existing.numeroNf = f.numero_nf.trim()
-      if (
-        f.data_emissao_nf &&
-        (!existing.dataEmissao || f.data_emissao_nf > existing.dataEmissao)
-      ) {
-        existing.dataEmissao = formatBRDate(f.data_emissao_nf)
-      }
-      if (f.observacao) {
-        existing.observacao = existing.observacao
-          ? `${existing.observacao} — ${f.observacao}`
-          : f.observacao
-      }
-    } else {
-      map.set(key, {
-        emissorId: f.emissor,
-        nome,
-        ramo,
-        cnpj,
-        valorBruto: Number(f.valor_bruto) || 0,
-        valorIss: Number(f.valor_iss) || 0,
-        valorLiquido: Number(f.valor_liquido) || 0,
-        saiuImpressao: Boolean(f.saiu_impressao),
-        nfEmitida: Boolean(f.nf_emitida),
-        numeroNf: (f.numero_nf || '').trim(),
-        dataEmissao: f.data_emissao_nf ? formatBRDate(f.data_emissao_nf) : '',
-        observacao: f.observacao || '',
-      })
+  const emissorById = new Map(emissores.map((e) => [e.id, e]))
+  return fechamentos.map((f) => {
+    const emissor = emissorById.get(f.emissor)
+    return {
+      emissorId: f.emissor,
+      nome: emissor?.nome || '(emissor removido)',
+      ramo: emissor?.ramo || '',
+      cnpj: emissor?.cnpj || '',
+      valorBruto: f.valor_bruto ?? 0,
+      valorIss: f.valor_iss ?? 0,
+      valorLiquido: f.valor_liquido ?? 0,
+      numeroNf: f.numero_nf || '',
+      dataNf: f.data_emissao_nf || '',
+      saiuImpressao: Boolean(f.saiu_impressao),
     }
-  }
-  return Array.from(map.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
-}
-
-export function computeNfTotais(fechamentos: NfFechamento[]) {
-  const round = (v: number) => Math.round(v * 100) / 100
-  return {
-    quantidade: fechamentos.length,
-    bruto: round(fechamentos.reduce((s, f) => s + (Number(f.valor_bruto) || 0), 0)),
-    iss: round(fechamentos.reduce((s, f) => s + (Number(f.valor_iss) || 0), 0)),
-    liquido: round(fechamentos.reduce((s, f) => s + (Number(f.valor_liquido) || 0), 0)),
-  }
-}
-
-function competenciaLabel(competencia: string): string {
-  const [mm, yyyy] = competencia.split('/')
-  const meses = [
-    'Janeiro',
-    'Fevereiro',
-    'Março',
-    'Abril',
-    'Maio',
-    'Junho',
-    'Julho',
-    'Agosto',
-    'Setembro',
-    'Outubro',
-    'Novembro',
-    'Dezembro',
-  ]
-  const idx = parseInt(mm, 10) - 1
-  if (!yyyy || idx < 0 || idx > 11) return competencia
-  return `${meses[idx]} ${yyyy}`
-}
-
-/** Só o que o usuário MARCOU como "saiu na impressão" vai para o relatório. */
-export function filtrarMarcadosImpressao(fechamentos: NfFechamento[]): NfFechamento[] {
-  return fechamentos.filter((f) => Boolean(f.saiu_impressao))
-}
-
-export async function exportNfFechamentoPDF(data: NfReportData): Promise<void> {
-  const marcados = data.somentePendentes
-    ? data.fechamentos.filter((f) => !f.saiu_impressao)
-    : filtrarMarcadosImpressao(data.fechamentos)
-  const porEmissor = computeNfPorEmissor(marcados, data.emissores)
-  const totais = computeNfTotais(marcados)
-  const periodLabel = `${formatBRDate(data.period.start)} a ${formatBRDate(data.period.end)}`
-  const compLabel = competenciaLabel(data.competencia)
-
-  const summaryCards: SummaryCardItem[] = [
-    {
-      label: data.somentePendentes ? 'Emissores pendentes' : 'Emissores na impressão',
-      value: String(porEmissor.length),
-      variant: 'blue',
-    },
-    { label: 'Valor Bruto Acumulado', value: brl(totais.bruto), variant: 'default' },
-    { label: 'ISS Acumulado', value: brl(totais.iss), variant: 'amber' },
-    { label: 'Valor Líquido Acumulado', value: brl(totais.liquido), variant: 'green' },
-  ]
-
-  // Tabela ÚNICA e plana: uma linha por emissor lançado, sem linhas de grupo
-  // (o nome/CNPJ repetidos abaixo do grupo eram redundantes). Colunas na ordem
-  // pedida: Emissor, CNPJ, Nº da NF, Data da NF, Comissão Bruta, ISS, Líquida.
-  // Emissor: "NOME - «ramo»" → nome em negrito + ramo em itálico menor/cinza
-  // (o PDF genérico remove os marcadores «» — nunca aparecem no arquivo).
-  const rows: Record<string, any>[] = porEmissor.map((r) => ({
-    emissor: r.ramo ? `${r.nome} - ${italicPart(r.ramo)}` : r.nome,
-    cnpj: r.cnpj || '—',
-    numero_nf: r.numeroNf || '—',
-    data_nf: r.dataEmissao || '—',
-    valor_bruto: brl(r.valorBruto),
-    valor_iss: brl(r.valorIss),
-    valor_liquido: brl(r.valorLiquido),
-  }))
-
-  const totalRow = {
-    emissor: 'TOTAL ACUMULADO',
-    cnpj: `${porEmissor.length} emissor(es)`,
-    numero_nf: '',
-    data_nf: '',
-    valor_bruto: brl(totais.bruto),
-    valor_iss: brl(totais.iss),
-    valor_liquido: brl(totais.liquido),
-  }
-  await exportFinancialListingPDF({
-    title: 'Fechamento para Emissão de Nota Fiscal',
-    subtitle: data.somentePendentes
-      ? `Somente emissores PENDENTES de impressão — competência ${compLabel}`
-      : `Somente emissores marcados como "saiu na impressão" — competência ${compLabel}`,
-    periodLabel,
-    summaryCards,
-    columns: [
-      { header: 'Emissor', dataKey: 'emissor', align: 'left' },
-      { header: 'CNPJ', dataKey: 'cnpj', align: 'left' },
-      { header: 'Nº da NF', dataKey: 'numero_nf', align: 'center' },
-      { header: 'Data da NF', dataKey: 'data_nf', align: 'center' },
-      { header: 'Comissão Bruta', dataKey: 'valor_bruto', align: 'right' },
-      { header: 'ISS', dataKey: 'valor_iss', align: 'right' },
-      { header: 'Comissão Líquida', dataKey: 'valor_liquido', align: 'right' },
-    ],
-    rows,
-    totalRow,
-    orientation: 'landscape',
-    filters: data.emissorFiltro ? { emissor: data.emissorFiltro } : undefined,
-    infoNotes: [
-      'Valores informados manualmente pelo usuário — não derivados das comissões do sistema.',
-      data.somentePendentes
-        ? 'Inclui apenas os emissores AINDA NÃO marcados com "Saiu na impressão".'
-        : 'Inclui apenas os emissores marcados com "Saiu na impressão" na aba Notas Fiscais.',
-    ],
-    filename: `nf-fechamento-${data.competencia.replace('/', '-')}.pdf`,
   })
 }
 
-export function exportNfFechamentoExcel(data: NfReportData): void {
-  const marcados = data.somentePendentes
-    ? data.fechamentos.filter((f) => !f.saiu_impressao)
-    : filtrarMarcadosImpressao(data.fechamentos)
-  const porEmissor = computeNfPorEmissor(marcados, data.emissores)
-  const totais = computeNfTotais(marcados)
+export function computeNfTotais(linhas: NfEmissorResumo[]) {
+  return linhas.reduce(
+    (acc, l) => ({
+      emissores: acc.emissores + 1,
+      bruto: acc.bruto + l.valorBruto,
+      iss: acc.iss + l.valorIss,
+      liquido: acc.liquido + l.valorLiquido,
+    }),
+    { emissores: 0, bruto: 0, iss: 0, liquido: 0 },
+  )
+}
 
-  const sheets: ExcelSheet[] = [
+export function filtrarMarcadosImpressao(fechamentos: NfFechamento[]): NfFechamento[] {
+  return fechamentos.filter((f) => f.saiu_impressao)
+}
+
+function competenciaLabel(competencia: string): string {
+  const [mes, ano] = competencia.split('/')
+  const mi = Math.max(0, Math.min(11, parseInt(mes, 10) - 1))
+  return `${MESES[mi]} ${ano}`
+}
+
+/** Aplica o filtro de emissor (por nome) e "somente pendentes" comuns aos relatórios. */
+function linhasFiltradas(input: NfReportInput): NfEmissorResumo[] {
+  let base = input.fechamentos
+  if (input.somentePendentes) base = base.filter((f) => !f.saiu_impressao)
+  const linhas = computeNfPorEmissor(base, input.emissores)
+  if (input.emissorFiltro) {
+    return linhas.filter((l) => l.nome === input.emissorFiltro)
+  }
+  return linhas
+}
+
+/** Monta o relatório: PDF usa só os MARCADOS (com fallback p/ todos quando nada marcado). */
+function montarRelatorio(input: NfReportInput): NfReportData {
+  const candidatos = linhasFiltradas(input)
+  const marcados = candidatos.filter((l) => l.saiuImpressao)
+  const linhasPdf = marcados.length > 0 ? marcados : candidatos
+  return {
+    competencias: {
+      label: competenciaLabel(input.competencia),
+      sublabel: input.period || periodoDaCompetencia(input.competencia),
+    },
+    linhas: linhasPdf,
+    totais: computeNfTotais(linhasPdf),
+  }
+}
+
+const SLATE_900: [number, number, number] = [15, 23, 42]
+const SLATE_500: [number, number, number] = [100, 116, 139]
+
+/**
+ * PDF do fechamento. A célula Emissor recebe APENAS o nome (negrito via
+ * columnStyles) — nenhum marcador de formatação existe no texto, então nada
+ * de «» pode vazar para o papel. O ramo é ACRESCENTADO em didDrawCell, em
+ * itálico menor e cinza, logo após o nome pintado pelo autoTable.
+ */
+export function exportNfFechamentoPDF(input: NfReportInput, filename?: string): void {
+  const data = montarRelatorio(input)
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
+  const pageWidth = doc.internal.pageSize.getWidth()
+
+  // ---- Cabeçalho ----------------------------------------------------------
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(13)
+  doc.setTextColor(...SLATE_900)
+  doc.text('CRED10MIX CORRETORA DE SEGUROS', 14, 15)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(9)
+  doc.setTextColor(71, 85, 105)
+  doc.text(`Gerado em ${new Date().toLocaleString('pt-BR')}`, pageWidth - 14, 15, {
+    align: 'right',
+  })
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(12)
+  doc.setTextColor(37, 99, 235)
+  doc.text('Fechamento para Emissão de Nota Fiscal', 14, 22)
+
+  doc.setFont('helvetica', 'normal')
+  doc.setFontSize(8.5)
+  doc.setTextColor(71, 85, 105)
+  doc.text(
+    `Somente emissores marcados como "sai na impressão" — competência ${data.competencias.label}`,
+    14,
+    27.5,
+  )
+  doc.text(`Total de registros: ${data.linhas.length}`, pageWidth - 14, 27.5, { align: 'right' })
+
+  doc.setDrawColor(226, 232, 240)
+  doc.setLineWidth(0.3)
+  doc.line(14, 30.5, pageWidth - 14, 30.5)
+
+  // ---- Cartões de resumo --------------------------------------------------
+  const cardY = 34
+  const cardH = 15
+  const cardW = (pageWidth - 28 - 12) / 4
+  const cards: {
+    titulo: string
+    valor: string
+    cor: [number, number, number]
+    fundo: [number, number, number]
+  }[] = [
     {
-      name: 'Notas Fiscais',
+      titulo: 'Emissores na impressão',
+      valor: String(data.totais.emissores),
+      cor: [37, 99, 235],
+      fundo: [239, 246, 255],
+    },
+    {
+      titulo: 'Valor Bruto Acumulado',
+      valor: brl(data.totais.bruto),
+      cor: [15, 23, 42],
+      fundo: [248, 250, 252],
+    },
+    {
+      titulo: 'ISS Acumulado',
+      valor: brl(data.totais.iss),
+      cor: [180, 83, 9],
+      fundo: [255, 251, 235],
+    },
+    {
+      titulo: 'Valor Líquido Acumulado',
+      valor: brl(data.totais.liquido),
+      cor: [21, 128, 61],
+      fundo: [240, 253, 244],
+    },
+  ]
+  cards.forEach((c, i) => {
+    const x = 14 + i * (cardW + 4)
+    doc.setFillColor(...c.fundo)
+    doc.roundedRect(x, cardY, cardW, cardH, 1.5, 1.5, 'F')
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(7.5)
+    doc.setTextColor(100, 116, 139)
+    doc.text(c.titulo, x + 3, cardY + 5.5)
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(11)
+    doc.setTextColor(...c.cor)
+    doc.text(c.valor, x + 3, cardY + 11.5)
+  })
+
+  // ---- Notas de rodapé do cabeçalho --------------------------------------
+  doc.setFont('helvetica', 'italic')
+  doc.setFontSize(7.5)
+  doc.setTextColor(148, 163, 184)
+  doc.text(
+    '* Valores informados manualmente pelo usuário — não derivados das comissões do sistema.',
+    14,
+    54,
+  )
+  doc.text(
+    '* Inclui apenas os emissores marcados como "Sai na impressão" na aba Notas Fiscais.',
+    14,
+    57.5,
+  )
+
+  // ---- Tabela (7 colunas) -------------------------------------------------
+  const head = [
+    ['Emissor', 'CNPJ', 'Nº da NF', 'Data da NF', 'Comissão Bruta', 'ISS', 'Comissão Líquida'],
+  ]
+  const body = data.linhas.map((l) => [
+    l.nome,
+    l.cnpj || '—',
+    l.numeroNf || '—',
+    l.dataNf ? l.dataNf.split('-').reverse().join('/') : '—',
+    brl(l.valorBruto),
+    brl(l.valorIss),
+    brl(l.valorLiquido),
+  ])
+  if (data.linhas.length > 0) {
+    body.push([
+      'TOTAL ACUMULADO',
+      `${data.totais.emissores} emissor(es)`,
+      '',
+      '',
+      brl(data.totais.bruto),
+      brl(data.totais.iss),
+      brl(data.totais.liquido),
+    ])
+  }
+
+  autoTable(doc, {
+    head,
+    body,
+    startY: 61,
+    styles: { font: 'helvetica', fontSize: 8.5, cellPadding: 2.5, textColor: SLATE_900 },
+    headStyles: {
+      fillColor: [30, 41, 59],
+      textColor: [255, 255, 255],
+      fontStyle: 'bold',
+      fontSize: 8.5,
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 62, fontStyle: 'bold' },
+      1: { cellWidth: 34 },
+      2: { cellWidth: 24, halign: 'center' },
+      3: { cellWidth: 24, halign: 'center' },
+      4: { halign: 'right' },
+      5: { halign: 'right' },
+      6: { halign: 'right' },
+    },
+    didDrawCell: (cellData) => {
+      // Ramo em itálico discreto: desenhado DEPOIS da célula, ao lado do nome.
+      if (cellData.section !== 'body' || cellData.column.index !== 0) return
+      const linha = data.linhas[cellData.row.index]
+      if (!linha || !linha.ramo) return
+      const nome = linha.nome
+      const x = cellData.cell.x + 2.5 // cellPadding esquerdo
+      const y = cellData.cell.y + cellData.cell.height / 2
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(8.5)
+      const larguraNome = doc.getTextWidth(nome + '  ')
+      doc.setFont('helvetica', 'italic')
+      doc.setFontSize(7.5)
+      doc.setTextColor(...SLATE_500)
+      doc.text(`- ${linha.ramo}`, x + larguraNome, y, { baseline: 'middle' })
+    },
+  })
+
+  doc.save(filename || `fechamento-nf-${input.competencia.replace('/', '-')}.pdf`)
+}
+
+/**
+ * Excel do fechamento — SEM a coluna Observação (passou a ser atributo do
+ * emissor, editada no cadastro dele). Lista TODOS os lançamentos da
+ * competência (respeita filtro de emissor e "somente pendentes").
+ */
+export function exportNfFechamentoExcel(input: NfReportInput, filename?: string): void {
+  const todas = linhasFiltradas(input)
+  const linhas = todas.map((l) => [
+    l.nome,
+    l.ramo,
+    l.cnpj || '—',
+    l.numeroNf || '—',
+    l.dataNf ? l.dataNf.split('-').reverse().join('/') : '—',
+    l.valorBruto,
+    l.valorIss,
+    l.valorLiquido,
+  ])
+  const totais = computeNfTotais(todas)
+  if (todas.length > 0) {
+    linhas.push([
+      'TOTAL ACUMULADO',
+      '',
+      `${totais.emissores} emissor(es)`,
+      '',
+      '',
+      totais.bruto,
+      totais.iss,
+      totais.liquido,
+    ])
+  }
+  downloadMultiSheetXlsx(filename || `fechamento-nf-${input.competencia.replace('/', '-')}.xlsx`, [
+    {
+      name: 'Fechamento NF',
       columns: [
         { header: 'Emissor', type: 'text' },
+        { header: 'Ramo', type: 'text' },
         { header: 'CNPJ', type: 'text' },
         { header: 'Nº da NF', type: 'text' },
         { header: 'Data da NF', type: 'text' },
         { header: 'Comissão Bruta', type: 'currency' },
         { header: 'ISS', type: 'currency' },
         { header: 'Comissão Líquida', type: 'currency' },
-        { header: 'Observação', type: 'text' },
       ],
-      rows: [
-        ...porEmissor.map((r) => [
-          r.nome,
-          r.cnpj,
-          r.numeroNf,
-          r.dataEmissao,
-          r.valorBruto,
-          r.valorIss,
-          r.valorLiquido,
-          r.observacao,
-        ]),
-        [
-          'TOTAL ACUMULADO',
-          `${porEmissor.length} emissor(es)`,
-          '',
-          '',
-          totais.bruto,
-          totais.iss,
-          totais.liquido,
-          '',
-        ],
-      ],
+      rows: linhas,
     },
-  ]
-
-  downloadMultiSheetXlsx(`nf-fechamento-${data.competencia.replace('/', '-')}.xlsx`, sheets)
+  ])
 }

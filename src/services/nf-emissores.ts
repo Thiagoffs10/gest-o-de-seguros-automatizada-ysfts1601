@@ -1,6 +1,7 @@
-import pb from '@/lib/pocketbase/client'
+/// <reference lib="dom" />
+import { NfEmissor, NfFechamento } from '@/types'
 import { getOrgId, withOrgFilter } from '@/lib/tenant'
-import { NfEmissor } from '@/types'
+import pb from '@/lib/pocketbase/client'
 
 const COLLECTION = 'nf_emissores'
 
@@ -10,6 +11,7 @@ export interface CreateNfEmissorPayload {
   ramo?: string
   cnpj?: string
   ativo?: boolean
+  observacao?: string
 }
 
 export interface UpdateNfEmissorPayload {
@@ -17,6 +19,7 @@ export interface UpdateNfEmissorPayload {
   ramo?: string
   cnpj?: string
   ativo?: boolean
+  observacao?: string
 }
 
 function toModel(rec: any): NfEmissor {
@@ -27,6 +30,7 @@ function toModel(rec: any): NfEmissor {
     ramo: rec.ramo || '',
     cnpj: rec.cnpj || '',
     ativo: rec.ativo === undefined ? true : Boolean(rec.ativo),
+    observacao: rec.observacao || '',
     created: rec.created,
     updated: rec.updated,
   }
@@ -54,6 +58,7 @@ export async function createNfEmissor(payload: CreateNfEmissorPayload): Promise<
     ramo: payload.ramo || '',
     cnpj: payload.cnpj || '',
     ativo: payload.ativo ?? true,
+    observacao: payload.observacao || '',
   })
   return toModel(rec)
 }

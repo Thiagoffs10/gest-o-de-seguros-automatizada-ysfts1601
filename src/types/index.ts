@@ -533,6 +533,8 @@ export interface NfEmissor {
   nome: string
   ramo?: string
   cnpj?: string
+  /** Detalhe da nota, cadastrado no emissor (opcional). */
+  observacao?: string
   ativo: boolean
   created: string
   updated: string

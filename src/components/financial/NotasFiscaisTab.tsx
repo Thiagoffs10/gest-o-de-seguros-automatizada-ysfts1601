@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   Dialog,
@@ -75,7 +76,6 @@ interface NfLinha {
   numeroNf: string
   dataEmissao: string // "YYYY-MM-DD" para o input date
   saiuImpressao: boolean
-  observacao: string
 }
 
 const MESES = [
@@ -259,7 +259,7 @@ function NfValorInput({
 }
 
 /** Ordem lógica de tabulação dentro de uma linha da grade. */
-const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido', 'observacao'] as const
+const NF_CAMPOS = ['numeroNf', 'dataEmissao', 'bruto', 'iss', 'liquido'] as const
 type NfCampo = (typeof NF_CAMPOS)[number]
 
 /** DOM id estável do input de um campo da linha de um emissor — usado pela navegação por teclado. */
@@ -278,13 +278,14 @@ function EmissorFormDialog({
   onOpenChange: (open: boolean) => void
   editing: NfEmissor | null
   onSubmit: (
-    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean },
+    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean; observacao: string },
     editingId: string | null,
   ) => Promise<void>
 }) {
   const [nome, setNome] = useState('')
   const [ramo, setRamo] = useState('')
   const [cnpj, setCnpj] = useState('')
+  const [observacao, setObservacao] = useState('')
   const [ativo, setAtivo] = useState(true)
   const [saving, setSaving] = useState(false)
 
@@ -293,6 +294,7 @@ function EmissorFormDialog({
     setNome(editing?.nome || '')
     setRamo(editing?.ramo || '')
     setCnpj(maskCnpj(editing?.cnpj || ''))
+    setObservacao(editing?.observacao || '')
     setAtivo(editing ? editing.ativo !== false : true)
   }, [open, editing])
 
@@ -304,7 +306,13 @@ function EmissorFormDialog({
     setSaving(true)
     try {
       await onSubmit(
-        { nome: nome.trim(), ramo: ramo.trim(), cnpj: cnpj.trim(), ativo },
+        {
+          nome: nome.trim(),
+          ramo: ramo.trim(),
+          cnpj: cnpj.trim(),
+          ativo,
+          observacao: observacao.trim(),
+        },
         editing?.id ?? null,
       )
       onOpenChange(false)
@@ -352,6 +360,17 @@ function EmissorFormDialog({
               value={cnpj}
               onChange={(e) => setCnpj(maskCnpj(e.target.value))}
               placeholder="00.000.000/0000-00"
+              autoComplete="off"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="nf-emissor-observacao">Observação (opcional)</Label>
+            <Textarea
+              id="nf-emissor-observacao"
+              value={observacao}
+              onChange={(e) => setObservacao(e.target.value)}
+              placeholder="Ex.: vencimento da NF, condicional de envio…"
+              rows={3}
               autoComplete="off"
             />
           </div>
@@ -408,9 +427,7 @@ export function NotasFiscaisTab() {
   const [deleteLancamentoId, setDeleteLancamentoId] = useState<string | null>(null)
 
   // Rascunho de edição inline: chave = id do emissor; valor = linha digitada.
-  type NfDraftRow = Partial<
-    Pick<NfLinha, 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao' | 'observacao'>
-  >
+  type NfDraftRow = Partial<Pick<NfLinha, 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao'>>
   const [draft, setDraft] = useState<Record<string, NfDraftRow>>({})
 
   const loadData = useCallback(async () => {
@@ -483,7 +500,7 @@ export function NotasFiscaisTab() {
                 ? String(lancamento.data_emissao_nf).slice(0, 10)
                 : '',
           saiuImpressao: lancamento?.saiu_impressao ?? false,
-          observacao: d.observacao !== undefined ? d.observacao : lancamento?.observacao || '',
+          // Observação não é mais campo da grade: é atributo do emissor.
         }
       })
   }, [emissores, fechamentos, fechamentoByEmissor, draft])
@@ -513,7 +530,7 @@ export function NotasFiscaisTab() {
 
   const setDraftField = (
     emissorId: string,
-    field: 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao' | 'observacao',
+    field: 'bruto' | 'iss' | 'liquido' | 'numeroNf' | 'dataEmissao',
     value: string,
   ) => {
     setDraft((prev) => {
@@ -622,7 +639,6 @@ export function NotasFiscaisTab() {
         ['liquido', linha.liquido],
         ['numeroNf', linha.numeroNf],
         ['dataEmissao', linha.dataEmissao],
-        ['observacao', linha.observacao],
       ]
       let mudou = false
       for (const [campo, valor] of salvos) {
@@ -646,8 +662,7 @@ export function NotasFiscaisTab() {
     const iss = parseValorDigitado(linha.iss)
     const liquido = parseValorDigitado(linha.liquido)
     const temValores = bruto > 0 || iss > 0 || liquido > 0
-    const temMetadados =
-      linha.numeroNf.trim() !== '' || linha.dataEmissao !== '' || linha.observacao.trim() !== ''
+    const temMetadados = linha.numeroNf.trim() !== '' || linha.dataEmissao !== ''
     if (linha.lancamento) {
       // Nada mudou desde o último save: não regrava nem dispara toast.
       const igual =
@@ -655,8 +670,7 @@ export function NotasFiscaisTab() {
         linha.lancamento.valor_iss === iss &&
         linha.lancamento.valor_liquido === liquido &&
         (linha.lancamento.numero_nf || '') === linha.numeroNf.trim() &&
-        (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao &&
-        (linha.lancamento.observacao || '') === linha.observacao
+        (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao
       if (igual) return
     } else if (!temValores && !temMetadados) {
       // Nada digitado e sem lançamento: nada a fazer.
@@ -678,7 +692,6 @@ export function NotasFiscaisTab() {
           numero_nf: linha.numeroNf.trim(),
           data_emissao_nf: linha.dataEmissao || null,
           saiu_impressao: linha.saiuImpressao,
-          observacao: linha.observacao,
           nf_emitida: linha.lancamento?.nf_emitida ?? false,
         })
         toast({ title: `Lançamento de ${linha.emissor.nome} salvo` })
@@ -717,7 +730,6 @@ export function NotasFiscaisTab() {
         numero_nf: linha.numeroNf.trim(),
         data_emissao_nf: linha.dataEmissao || null,
         saiu_impressao: novoEstado,
-        observacao: linha.observacao,
         nf_emitida: linha.lancamento?.nf_emitida ?? false,
       }
       if (linha.lancamento && linha.lancamento.saiu_impressao === novoEstado) {
@@ -728,8 +740,7 @@ export function NotasFiscaisTab() {
           linha.lancamento.valor_iss === base.valor_iss &&
           linha.lancamento.valor_liquido === base.valor_liquido &&
           (linha.lancamento.numero_nf || '') === base.numero_nf &&
-          (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao &&
-          (linha.lancamento.observacao || '') === linha.observacao
+          (linha.lancamento.data_emissao_nf || '') === linha.dataEmissao
         if (igual) return
       }
       await upsertNfFechamento(base)
@@ -779,7 +790,6 @@ export function NotasFiscaisTab() {
           numero_nf: linha.numeroNf.trim(),
           data_emissao_nf: linha.dataEmissao || null,
           saiu_impressao: alvoEstado,
-          observacao: linha.observacao,
           nf_emitida: linha.lancamento?.nf_emitida ?? false,
         })
       }
@@ -820,7 +830,7 @@ export function NotasFiscaisTab() {
   }
 
   const handleSalvarEmissor = async (
-    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean },
+    payload: { nome: string; ramo: string; cnpj: string; ativo: boolean; observacao: string },
     editingId: string | null,
   ) => {
     try {
@@ -1050,20 +1060,19 @@ export function NotasFiscaisTab() {
                   <th className="p-3 text-right">Valor bruto</th>
                   <th className="p-3 text-right">ISS</th>
                   <th className="p-3 text-right">Valor líquido</th>
-                  <th className="p-3">Observação</th>
                   <th className="p-3 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
                       Carregando…
                     </td>
                   </tr>
                 ) : visiveis.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="text-center p-6 text-slate-500 text-sm">
+                    <td colSpan={8} className="text-center p-6 text-slate-500 text-sm">
                       Nenhum emissor nesta competência. Use “Novo emissor” para cadastrar quem emite
                       a nota fiscal — depois é só preencher os valores direto na linha.
                     </td>
@@ -1175,22 +1184,7 @@ export function NotasFiscaisTab() {
                             onKeyDown={onKeyDownCampo(linha.emissor.id, 'liquido')}
                           />
                         </td>
-                        <td className="p-2">
-                          <Input
-                            id={idCampoNf(linha.emissor.id, 'observacao')}
-                            className="h-8 w-[220px] max-w-full"
-                            aria-label={`Observação da NF de ${linha.emissor.nome}`}
-                            placeholder="Detalhe da nota (opcional)"
-                            autoComplete="off"
-                            value={linha.observacao}
-                            title={linha.observacao.length > 40 ? linha.observacao : undefined}
-                            onChange={(e) =>
-                              setDraftField(linha.emissor.id, 'observacao', e.target.value)
-                            }
-                            onBlur={() => handleSalvarLinha(linha)}
-                            onKeyDown={onKeyDownCampo(linha.emissor.id, 'observacao')}
-                          />
-                        </td>
+
                         <td className="p-2 text-right">
                           <div className="flex justify-end gap-1 items-center">
                             {saving && (
@@ -1244,7 +1238,6 @@ export function NotasFiscaisTab() {
                       <td className="p-3 text-right">{formatCurrency(totais.bruto)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.iss)}</td>
                       <td className="p-3 text-right">{formatCurrency(totais.liquido)}</td>
-                      <td className="p-3" />
                       <td className="p-3" />
                     </tr>
                   </Fragment>
