@@ -90,17 +90,16 @@ function anosDisponiveis(): number[] {
   return anos
 }
 
-const VAZIO = ''
-
 /**
  * Valor monetário da grade para EXIBIÇÃO/EDIÇÃO: campo sem valor (ausente, 0
- * ou inválido) aparece VAZIO — o "0,00" é só placeholder, nada para apagar.
- * Valores gravados voltam no formato salvo ("R$ 8.844,37").
+ * ou inválido) aparece como "R$ 0,00" — formato pedido pelo usuário, pronto
+ * para digitar por cima ao focar. Valores gravados voltam no formato salvo
+ * ("R$ 8.844,37").
  */
 function valorParaEdicao(v: number | string | undefined | null): string {
-  if (v === undefined || v === null || v === '') return ''
+  if (v === undefined || v === null || v === '') return 'R$ 0,00'
   const num = typeof v === 'number' ? v : Number(String(v).replace(',', '.'))
-  if (!isFinite(num) || num === 0) return ''
+  if (!isFinite(num) || num === 0) return 'R$ 0,00'
   return formatCurrencyDisplay(num)
 }
 
@@ -150,10 +149,12 @@ function formatarValorDigitando(s: string): string {
 
 /**
  * Input monetário da grade (Valor Bruto / ISS / Valor Líquido).
- * - Campo sem valor aparece EM BRANCO (placeholder "0,00" apenas visual);
+ * - Campo sem valor aparece como "R$ 0,00";
  * - Ao receber foco — por clique OU pela navegação por teclado (Tab/Enter/
- *   setas via alvo.focus()) — seleciona o conteúdo TODO: digitar já substitui,
- *   sem precisar apagar zeros;
+ *   setas via alvo.focus()) — seleciona APENAS a parte numérica (o prefixo
+ *   "R$ " fica fora da seleção): digitar "55" substitui o "0,00" e vira
+ *   "55,00", nunca agrega depois do zero nem apaga o R$;
+ * - Campo com valor (ex. "R$ 8.844,38") seleciona o valor inteiro sem o R$;
  * - Digitação não acumula zeros à esquerda ("55" fica R$ 55,00, nunca 0,0055).
  * O onBlur normaliza o digitado para o formato salvo ("R$ 55,00") e continua
  * devolvendo o valor pelo onChange — o salvamento em si é quem chama (pai).
@@ -182,7 +183,25 @@ function NfValorInput({
   // do navegador colapsaria a seleção para o cursor. Arrastar para selecionar
   // parte do valor continua funcionando.
   const mouseDownPosRef = useRef<{ x: number; y: number } | null>(null)
-  const selecionarTudo = () => requestAnimationFrame(() => ref.current?.select())
+  /** Seleciona SÓ a parte numérica — o prefixo "R$ " fica de fora, então
+   * digitar por cima substitui o valor sem tocar no R$. */
+  const selecionarValor = () =>
+    requestAnimationFrame(() => {
+      const el = ref.current
+      if (!el) return
+      const idx = el.value.indexOf('R$ ')
+      if (idx === -1) {
+        el.select()
+        return
+      }
+      const start = idx + 3
+      const end = el.value.length
+      try {
+        el.setSelectionRange(start, end, 'forward')
+      } catch {
+        el.select()
+      }
+    })
   return (
     <Input
       ref={ref}
@@ -195,17 +214,19 @@ function NfValorInput({
       aria-label={ariaLabel}
       value={value}
       onChange={(e) => onChange(formatarValorDigitando(e.target.value))}
-      onFocus={selecionarTudo}
+      onFocus={selecionarValor}
       onMouseDown={(e) => {
         mouseDownPosRef.current = { x: e.clientX, y: e.clientY }
       }}
       onMouseUp={(e) => {
         const p = mouseDownPosRef.current
-        if (p && Math.abs(p.x - e.clientX) < 3 && Math.abs(p.y - e.clientY) < 3) selecionarTudo()
+        if (p && Math.abs(p.x - e.clientX) < 3 && Math.abs(p.y - e.clientY) < 3) selecionarValor()
       }}
       onBlur={() => {
+        // Zero (ou vazio) volta SEMPRE como "R$ 0,00" — o formato pedido para o
+        // campo — e o parseValorDigitado trata "R$ 0,00" como 0 ao salvar.
         const parsed = parseValorDigitado(value)
-        const canon = parsed === 0 ? '' : formatCurrencyDisplay(parsed)
+        const canon = formatCurrencyDisplay(parsed)
         if (canon !== value) onChange(canon)
         onBlur()
       }}
