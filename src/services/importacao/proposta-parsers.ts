@@ -1153,6 +1153,17 @@ function extrairParcelamento(
     parcelas = p1 + p2
     descricao = `${p1}+${p2} (${parcelas}x)`
   } else {
+    // Variação Porto "Auto Sênior": o Nx vem DEPOIS dos valores monetários e ANTES do
+    // valor da parcela (em negrito), na linha da forma de pagamento:
+    // "**Forma de pagamento Valor líquido ... Valor total** 62-Todas Cartão de R$ 2.789,25
+    //  R$ 205,85 R$ 0,00 R$ 0,00 10x **R$ 299,51 R$ 2.995,10** Crédito-Demais Bandeiras ..."
+    // Captura: quantidadeParcelas=10, valor da parcela R$ 299,51.
+    const seniorParcMatch =
+      /(\d{1,2})x\s*\*{0,2}\s*R\$\s*([0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2})/i.exec(text)
+    if (seniorParcMatch) {
+      parcelas = parseInt(seniorParcMatch[1], 10)
+      descricao = `${parcelas}x de R$ ${seniorParcMatch[2]} (${forma})`
+    } else {
     // Padrão de cartão explícito: "10x Crédito-Demais Bandeiras" ou "10x Débito"
     // Captura: parcelas=10, forma="Crédito", valor da parcela de "Valor parcelas R$ 185,00"
     const cartaoTipoMatch = /(\d{1,2})x\s*(?:Cr[ée]dito|D[ée]bito)[^\n\r]*/i.exec(text)
@@ -1272,13 +1283,40 @@ function extrairVeiculo(text: string): PropostaVeiculoExtraido {
     return true
   }
 
-  // Marca / Modelo:
+  // 0. Variação Porto "Auto Sênior" (tabela GFM, uma linha por campo):
+  // |Placa SNT5H69|||Chassi|9BGED76B0RB137550||||Veículo|||16641 - - NOVO TRACKER RS 1.2 TURBO 12V FLEX AUT||||2023 / 2024|Ano Fabricação / Modelo||
+  // A descrição do modelo está na CÉLULA imediatamente após o rótulo "Veículo"
+  // (com código SUSEP/categoria descartáveis: "16641 - - ", "-" órfão).
+  if (!marcaModelo) {
+    const linhasVeic = text.split(/\r?\n/)
+    for (const rawLv of linhasVeic) {
+      const lv = rawLv.trim()
+      if (!lv.includes('|')) continue
+      // Restrito à linha de identificação do veículo da variação Sênior:
+      // Placa + Chassi + Veículo na MESMA linha de tabela.
+      if (!/placa/i.test(lv) || !/chassi/i.test(lv)) continue
+      const mVeic = /(?:^|\|\s*)ve[íi]culo\s*\|+([^|]+)/i.exec(lv)
+      if (!mVeic) continue
+      let cand = mVeic[1]
+        .replace(/^\s*\d{1,5}\s*-\s*-?\s*/, '')
+        .replace(/^-+/, '')
+        .replace(/[*_#:]/g, '')
+        .trim()
+      if (isModeloValido(cand)) {
+        marcaModelo = cand
+        break
+      }
+    }
+  }
+
   // 1. Prioridade máxima: Linha com código numérico Porto/Azul (\d{3,5}\s*-\s*-?\s*...)
+  // (só se a variação "célula após rótulo Veículo" ainda não resolveu — nesse caso o
+  // primeiro código numérico solto do PDF, ex. telefone SUSEP "0174", NÃO é o modelo)
   const azulCodigoMatch =
     /(?:^|[|\n\s])(?:\d{3,5}\s*-\s*-?\s*)([A-Z0-9\s.\-/+]{4,70})(?=(?:\s*[|*]?\s*(?:ve[íi]culo|produto|ano|placa|chassi|c[oó]d|vers[ãa]o|fipe)|\n|\||$))/i.exec(
       text,
     )
-  if (azulCodigoMatch) {
+  if (azulCodigoMatch && !marcaModelo) {
     const clean = sanitizarTextoExtraido(azulCodigoMatch[1])
       .replace(/^\d{3,5}\s*-\s*-?\s*/, '')
       .trim()
@@ -2017,6 +2055,16 @@ function extrairSegurado(
     }
 
     // 2. Célula markdown em qualquer tabela ou linha: "| 02/08/1990 |" dentro de Dados Gerais ou texto útil
+    // Porto "Auto Sênior": a data vem ANTES do rótulo Nascimento na MESMA célula
+    // ("|...|25/04/1956|Nascimento||CPF|126.498.054-04||") — aceitar o par
+    // (data, rótulo Nascimento) na mesma linha, do texto útil global.
+    if (!dataNasc && !dadosGeraisText) {
+      const dataRotuloNascMatch =
+        /\|\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s*\|?\s*nascimento\b/i.exec(textoUtilCliente)
+      if (dataRotuloNascMatch) {
+        dataNasc = parseDataFlexivel(dataRotuloNascMatch[1])
+      }
+    }
     if (!dataNasc && dadosGeraisText) {
       const dateInDadosGeraisMatch = /\|\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s*\|/.exec(
         dadosGeraisText,
@@ -3084,7 +3132,13 @@ function extrairCondutor(
   if (!cpfCondutor) {
     const cpfCondMatch = /condutor.*?(?:cpf)[*\s|:]+([0-9.\-/]{11,14})/i.exec(text)
     if (cpfCondMatch) {
-      cpfCondutor = cpfCondMatch[1].replace(/\D/g, '')
+      const candCpfCond = cpfCondMatch[1].replace(/\D/g, '')
+      // Na Porto "Auto Sênior" o CPF do condutor é o mesmo do segurado, mas a
+      // linha "condutor...cpf" pode varrer texto alheio; aceitar só CPF válido
+      // e que NÃO seja documento institucional conhecido.
+      if (candCpfCond.length === 11 && isValidCpf(candCpfCond)) {
+        cpfCondutor = candCpfCond
+      }
     }
   }
 
