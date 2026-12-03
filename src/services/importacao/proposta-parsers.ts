@@ -3896,7 +3896,6 @@ export function extrairPropostaInlineAzul(text: string): {
           const dataMatch = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})/.exec(trecho)
           if (dataMatch) {
             const idxData = dataMatch.index
-            const rawNome = trecho.substring(0, idxData).trim()
             const dataNascRaw = dataMatch[1]
             const posAposData = idxData + dataNascRaw.length
             const resto = trecho.substring(posAposData).trim()
@@ -3904,7 +3903,50 @@ export function extrairPropostaInlineAzul(text: string): {
             const cpfMatch = /([0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2})/.exec(resto)
             const cpfEncontrado = cpfMatch ? cpfMatch[1].replace(/\D/g, '') : ''
 
-            if (isNomePessoaValido(rawNome)) {
+            // Porto "Auto Sênior": a DATA vem ANTES do nome na linha do segurado
+            // ("|Segurado(a)||MARIA GENICATIA INOJOSA|...|25/04/1956|Nascimento||CPF|126.498.054-04||").
+            // Regra: nome = token de texto logo ANTES da data; descartar candidatos
+            // que pareçam data/CPF/dinheiro ou que venham de linhas de cobertura.
+            const isCandidatoInvalido = (c: string): boolean => {
+              if (!c) return true
+              const s = c.trim()
+              if (!s) return true
+              if (/^\d{1,2}[/.-]\d{1,2}[/.-]\d{4}$/.test(s)) return true
+              if (/[0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2}/.test(s)) return true
+              if (/R\$/i.test(s) || /%/.test(s)) return true
+              if (s.includes('Furto)') || /valor\s+de\s+mercado/i.test(s)) return true
+              if (isTextoCabecalhoOuInvalido(s)) return true
+              return false
+            }
+
+            let rawNome = trecho.substring(0, idxData).trim()
+
+            // Sem nome válido ANTES da data: procurar token de texto imediatamente
+            // DEPOIS da data (variação "data → nome").
+            if (isCandidatoInvalido(rawNome)) {
+              // Token de texto logo antes da data, separado da mesma por '|' ou espaço(s)
+              const tokensAntes = trecho
+                .substring(0, idxData)
+                .split(/\||\s+/)
+                .map((t) => t.trim())
+                .filter(Boolean)
+              const ultimoAntes = [...tokensAntes].reverse().find((t) => !isCandidatoInvalido(t))
+              if (ultimoAntes && isNomePessoaValido(ultimoAntes)) {
+                rawNome = ultimoAntes
+              } else {
+                // Fallback: primeiro token de texto depois da data ("data → nome")
+                const tokensDepois = resto
+                  .split(/\||\s+/)
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+                const primeiroDepois = tokensDepois.find((t) => !isCandidatoInvalido(t))
+                if (primeiroDepois && isNomePessoaValido(primeiroDepois)) {
+                  rawNome = primeiroDepois
+                }
+              }
+            }
+
+            if (isNomePessoaValido(rawNome) && !isCandidatoInvalido(rawNome)) {
               seguradoRes = {
                 ...seguradoRes,
                 nome: rawNome,
@@ -4191,7 +4233,7 @@ export function extrairPropostaInlineAzul(text: string): {
           const dataMatch = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})/.exec(trechoCond)
           if (dataMatch) {
             const idxData = dataMatch.index
-            const rawNome = trechoCond.substring(0, idxData).trim()
+            let rawNome = trechoCond.substring(0, idxData).trim()
             const dataNascRaw = dataMatch[1]
             const posAposData = idxData + dataNascRaw.length
             const resto = trechoCond.substring(posAposData).trim()
@@ -4199,12 +4241,22 @@ export function extrairPropostaInlineAzul(text: string): {
             const cpfMatch = /([0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2})/.exec(resto)
             const cpfEncontrado = cpfMatch ? cpfMatch[1].replace(/\D/g, '') : ''
 
+            // Porto "Auto Sênior": o nome pode vir DEPOIS da data na linha
+            // (variação "data → nome", igual ao caso do segurado). Nesse caso
+            // o condutor é o MESMO segurado — herdar os dados extraídos.
             if (isNomePessoaValido(rawNome)) {
               condutorRes = {
                 nome: rawNome,
                 dataNascimento: parseDataFlexivel(dataNascRaw),
                 cpf: cpfEncontrado || undefined,
                 mesmoQueSegurado: false,
+              }
+            } else if (seguradoRes && seguradoRes.nome) {
+              condutorRes = {
+                nome: seguradoRes.nome,
+                dataNascimento: parseDataFlexivel(dataNascRaw),
+                cpf: cpfEncontrado || seguradoRes.cpfCnpj || undefined,
+                mesmoQueSegurado: true,
               }
             }
           }
