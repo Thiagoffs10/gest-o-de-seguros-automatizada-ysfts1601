@@ -1164,42 +1164,43 @@ function extrairParcelamento(
       parcelas = parseInt(seniorParcMatch[1], 10)
       descricao = `${parcelas}x de R$ ${seniorParcMatch[2]} (${forma})`
     } else {
-    // Padrão de cartão explícito: "10x Crédito-Demais Bandeiras" ou "10x Débito"
-    // Captura: parcelas=10, forma="Crédito", valor da parcela de "Valor parcelas R$ 185,00"
-    const cartaoTipoMatch = /(\d{1,2})x\s*(?:Cr[ée]dito|D[ée]bito)[^\n\r]*/i.exec(text)
-    const vlrParcMatch =
-      /(?:valor\s+(?:das?\s+)?parcelas?|vlr\s+parcela)[*\s|:]+R?\$?\s*([0-9.,]+)/i.exec(text)
+      // Padrão de cartão explícito: "10x Crédito-Demais Bandeiras" ou "10x Débito"
+      // Captura: parcelas=10, forma="Crédito", valor da parcela de "Valor parcelas R$ 185,00"
+      const cartaoTipoMatch = /(\d{1,2})x\s*(?:Cr[ée]dito|D[ée]bito)[^\n\r]*/i.exec(text)
+      const vlrParcMatch =
+        /(?:valor\s+(?:das?\s+)?parcelas?|vlr\s+parcela)[*\s|:]+R?\$?\s*([0-9.,]+)/i.exec(text)
 
-    if (cartaoTipoMatch) {
-      parcelas = parseInt(cartaoTipoMatch[1], 10)
-      if (/d[ée]bito/i.test(cartaoTipoMatch[0])) {
-        forma = 'Débito em conta'
-      } else {
-        forma = 'Crédito'
-      }
-      const vlr = vlrParcMatch ? vlrParcMatch[1].trim() : ''
-      if (vlr) {
-        descricao = `${parcelas}x de R$ ${vlr} (${forma})`
-      } else {
-        descricao = `${parcelas}x (${forma})`
-      }
-    } else {
-      // Procura "Nº. de Parcelas: 10" ou "Valor da Parcela: 233,50" ou "10 parcelas" ou "10x de R$ ..." ou "1x R$ 1.596,12"
-      const numParcMatch = /n[ºo.]?\s+de\s+parcelas[*\s|:]+(\d{1,2})/i.exec(text)
-      const parcMatch =
-        numParcMatch ||
-        /(\d{1,2})\s*x\s+R?\$?\s*([0-9.,]+)/i.exec(text) ||
-        /(?:parcelas?|parcelamento)[*\s|:]+(\d{1,2})x?/i.exec(text) ||
-        /(\d{1,2})\s*(?:x|vezes)\s+de\s+R?\$?/i.exec(text) ||
-        /(\d{1,2})\s+parcelas\b/i.exec(text)
-
-      if (parcMatch) {
-        parcelas = parseInt(parcMatch[1], 10)
-        const vlr = parcMatch[2] || (vlrParcMatch ? vlrParcMatch[1].trim() : '')
-        if (vlr) {
-          descricao = `${parcelas}x de R$ ${vlr.trim()}`
+      if (cartaoTipoMatch) {
+        parcelas = parseInt(cartaoTipoMatch[1], 10)
+        if (/d[ée]bito/i.test(cartaoTipoMatch[0])) {
+          forma = 'Débito em conta'
         } else {
-          descricao = `${parcelas}x`
+          forma = 'Crédito'
+        }
+        const vlr = vlrParcMatch ? vlrParcMatch[1].trim() : ''
+        if (vlr) {
+          descricao = `${parcelas}x de R$ ${vlr} (${forma})`
+        } else {
+          descricao = `${parcelas}x (${forma})`
+        }
+      } else {
+        // Procura "Nº. de Parcelas: 10" ou "Valor da Parcela: 233,50" ou "10 parcelas" ou "10x de R$ ..." ou "1x R$ 1.596,12"
+        const numParcMatch = /n[ºo.]?\s+de\s+parcelas[*\s|:]+(\d{1,2})/i.exec(text)
+        const parcMatch =
+          numParcMatch ||
+          /(\d{1,2})\s*x\s+R?\$?\s*([0-9.,]+)/i.exec(text) ||
+          /(?:parcelas?|parcelamento)[*\s|:]+(\d{1,2})x?/i.exec(text) ||
+          /(\d{1,2})\s*(?:x|vezes)\s+de\s+R?\$?/i.exec(text) ||
+          /(\d{1,2})\s+parcelas\b/i.exec(text)
+
+        if (parcMatch) {
+          parcelas = parseInt(parcMatch[1], 10)
+          const vlr = parcMatch[2] || (vlrParcMatch ? vlrParcMatch[1].trim() : '')
+          if (vlr) {
+            descricao = `${parcelas}x de R$ ${vlr.trim()}`
+          } else {
+            descricao = `${parcelas}x`
+          }
         }
       }
     }
@@ -2059,8 +2060,9 @@ function extrairSegurado(
     // ("|...|25/04/1956|Nascimento||CPF|126.498.054-04||") — aceitar o par
     // (data, rótulo Nascimento) na mesma linha, do texto útil global.
     if (!dataNasc && !dadosGeraisText) {
-      const dataRotuloNascMatch =
-        /\|\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s*\|?\s*nascimento\b/i.exec(textoUtilCliente)
+      const dataRotuloNascMatch = /\|\s*(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\s*\|?\s*nascimento\b/i.exec(
+        textoUtilCliente,
+      )
       if (dataRotuloNascMatch) {
         dataNasc = parseDataFlexivel(dataRotuloNascMatch[1])
       }
