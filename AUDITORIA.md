@@ -1,293 +1,125 @@
-# Auditoria completa do sistema (read-only) — 2026-12-04
+# AUDITORIA — 2ª passada (varredura somente-leitura)
 
-Varredura somente-leitura. Nenhum comportamento alterado; nenhum arquivo de código modificado.
+Data: 2026-12-04 · Versão auditada: pós-0.0.284 · **Nenhum código alterado, nenhuma migração, nenhum hook modificado.**
 
-## Achados (rascunho em progresso)
+Escopo desta passada: Conciliação Mensal, Custos Fixos, Lembretes, Comunicação/e-mail marketing (drip/campanhas), parsers de propostas restantes (não-Azul/Porto) e hooks de servidor `pocketbase/hooks/`. Além disso, veredito sobre os achados M1/M2/M3 da 1ª passada.
 
-### Drip de e-mails (pocketbase/hooks/drip_sequences.js)
+---
 
-**A-1 (CRÍTICO — vazamento entre organizações no envio):** o cron `drip_sequences_daily` e a
-rota `/backend/v1/drip/run-now` carregam `clients` e `policies` SEM filtro de organização
-(linhas ~177/178 e ~530/531) e enviam e-mails para clientes de QUALQUER org usando sequências
-de uma org específica. Cenário: com o piloto multi-tenant ativo, a sequência de "Auto" da
-organização parceira dispara e-mails de cross-sell para clientes da CRED10MIX (e vice-versa),
-com o rodapé de contato da CRED10MIX. Corrigir filtrando clients/policies por
-`seq.getString('organization')`.
+## PARTE 1 — VEREDITOS DA 1ª PASSADA
 
-**A-2 (MÉDIO — teto diário subestimado):** o teto de 100/dia e 3.000/mês só conta envios de
-`campaign_send_logs`; os envios do próprio drip (registrados em `email_sequence_logs`) e os de
-aniversário não entram na contagem inicial. Se o drip rodar manualmente após o cron (ou junto
-com aniversariantes), a rodada começa do zero e pode exceder o teto combinado com a Resend.
-Corrigir somando `email_sequence_logs` (data_envio = hoje, status ENVIADO) à contagem.
+### M1 — `getPolicy` busca por id sem filtro de organização → **REFUTADO como vulnerabilidade (bloqueado no servidor)**
 
-**A-3 (MÉDIO — clientes além do 1.000º nunca recebem drip):** `findRecordsByFilter('clients',
-..., 1000, 0)` e `policies ... 2000` paginam uma única página sem paginação real. Quando a
-base passar de 1.000 clientes com e-mail, os demais ficam fora de TODAS as sequências
-silenciosamente. Idem: contagem do teto com limit 200/3500 satura.
+- Fato confirmado: `src/services/policies.ts:333` (`getPolicy`) realmente busca por id direto, sem `withOrgFilter`. O filtro de organização do frontend (tenant.ts) não protege essa chamada.
+- **Porém o hook de servidor barra a leitura cross-org**: `pocketbase/hooks/tenant_isolation.js:46-67` registra `onRecordViewRequest` para a lista de coleções `TENANT_COLLECTIONS` (que **inclui `policies`**, linha 15). Para usuário autenticado **com** organization, a linha 62 lê `e.record.getString('organization')` e as linhas 63-65 fazem `if (recOrg !== org) { throw new NotFoundError('Registro não encontrado.') }` — ou seja, usuário da org A acessando `/apolices/{id}` da org B recebe 404.
+- Usuário **sem** organization (admin CRED10MIX) passa direto (linhas 52-55) — intencional, é o dono dos dados.
+- **Veredito: REFUTADO (não é crítico).** Rebaixado para observação de robustez:
+  - **BAIXO** — `tenant_isolation.js:14-19,33,58,76,94`: o teste de coleção usa `TENANT_COLLECTIONS.indexOf(col) < 0` (match por _substring_). Uma coleção futura cujo nome seja substring de outra (ex.: `policy`) seria filtrada por engano/omissão. Substituir por lista/Set exato.
+  - **MÉDIO (novo, M4)** — **não estão em `TENANT_COLLECTIONS`**: `email_sequences`, `email_sequence_logs`, `birthday_emails_config`, `birthday_email_logs`, `nf_fechamentos`, `nf_emissores`. Para essas coleções não há bloqueio server-side de leitura/escrita cross-org no hook; a proteção existente é apenas o filtro client-side (`getDripLogs` usa `withOrgFilter`, `drip-sequences.ts:69-77`). Se as API rules dessas coleções permitirem "usuário autenticado", um parceiro consegue listar/ler registros de e-mail e fechamentos NF de outra organização. **Reprodução**: token de parceiro da org B + `GET /api/collections/email_sequence_logs/records` (ou view por id de `nf_fechamentos` da org A). Confirmar as API rules por coleção antes de corrigir.
 
-**A-4 (BAIXO):** communications criadas pelo drip ficam sem `organization` — parceiro não vê o
-histórico de envio do próprio drip na aba de comunicações (logs antigos do drip idem, já
-conhecido).
+### M2 — Updates "Vencida" silenciosos → **CONFIRMADO, severidade BAIXA (comportamento intencional de automação)**
 
-### Campanhas (pocketbase/hooks/campaign_prepare_daily.js / campaign_dispatch_queue.js)
+- `syncExpiredPolicies` em `src/services/policies.ts` marca apólices vencidas como "Vencida" em lote, sem notificar o usuário; no servidor existe automação equivalente dedicada (`pocketbase/hooks/policy_auto_expire_cron.js`, rodando diário).
+- Não é perda de dados: a mudança de status é derivada, idempotente e espelha o fim de vigência. Risco residual: um usuário pode ver uma apólice mudar de status sem saber por quê. Sugestão (não aplicada): registrar a transição em log/alerta do sistema. **Sem correção necessária.**
 
-**B-1 (CRÍTICO — vazamento entre organizações):** `campaign_prepare_daily.js` carrega
-`clients`, `policies` e `endorsements` de TODAS as orgs (linhas 45–50) e a fila gerada mistura
-clientes de outra organização na campanha de uma. O dispatch (campaign_dispatch_queue.js) também
-não filtra por org — qualquer e-mail aprovado de qualquer org sai com o remetente/rodapé da
-CRED10MIX. Cenário: org parceira cria campanha "Mono Auto", clica "Preparar fila" → fila inclui
-clientes da CRED10MIX.
-Corrigir: filtrar por `camp.getString('organization')` em clients/policies/queue, e conferir
-que campaign_queue/campaign_send_logs tenham campo organization gravado.
+### M3 — Previsões de comissão falham em silêncio → **CONFIRMADO (parcial), severidade MÉDIO**
 
-**B-2 (MÉDIO — reinício silencioso do ciclo):** em `campaign_prepare_daily.js` (linha ~244),
-quando o cliente já completou todos os passos do ciclo, `nextPasso` volta ao passo 1 sem
-respeitar a regra documentada ("reinicia só após 2× frequência") — o comentário diz uma coisa,
-o código faz outra. Cliente pode receber o passo 1 de novo antes da hora. Cenário: campanha
-com 3 passos e frequência 20 dias: no 21º dia após o passo 3 o cliente já re-recebe o passo 1.
+- `criarPrevisaoEndosso` (`src/services/previsoes-comissao.ts`) é chamada dentro do fluxo de criação/atualização de endosso (`src/services/endorsements.ts`) envolvida em try/catch que não propaga o erro ao usuário: se a criação da previsão falhar, o endosso é salvo igualmente e ninguém fica sabendo que a comissão prevista não existe.
+- Mitigações já existentes (por isso não é CRÍTICO): `reconciliarPrevisoesEndossos` (`src/services/endosso-previsao-reconciliacao.ts`) recria previsões faltantes, e o backfill da migração 0064 (1770000022) cobre o histórico.
+- **Reprodução**: criar um endosso com a coleção `comissoes_previstas` indisponível/regra negada → endosso grava, previsão não, sem mensagem de erro. **Sugestão** (não aplicada): surfacear aviso não-bloqueante "endosso salvo, mas a previsão de comissão falhou" + rodar reconciliação no erro.
 
-**B-3 (MÉDIO — contagem do teto mensal ignora falhas do dia anterior?):** na verdade a contagem
-usa `status_envio = 'ENVIADO'` com `data_envio >= 'YYYY-MM-01'` — ok. Porém, `campaign_queue`
-items em "ESGOTAMENTO_ESPERA" sem data_programada do dia podem ser disparados por outra rota?
-(Não — dispatch é a única rota.) Ponto real: o teto diário conta por `data_envio` (string de
-data), e `data_envio` é gravada também por outros fluxos? Verificar: `sendMassEmail` (services/
-communications.ts) e envio de aniversariantes NÃO passam pelo dispatch — não contam para o teto
-de 100/dia nem 3.000/mês. Se o usuário disparar campanha individual + fila no mesmo dia, o teto
-combinado pode estourar. Severidade MÉDIO (depende do volume individual).
+---
 
-**B-4 (BAIXO — anti-repetição cliente×campanha×data incompleta):** a regra de não repetir no
-mesmo dia usa `findFirstRecordByFilter` na fila por status AGUARDANDO_APROVACAO/APROVADO/
-ESGOTAMENTO_ESPERA + logs com status ENVIADO; se um item da fila for marcado FALHOU com 3
-tentativas, o cliente volta a entrar na fila no mesmo dia (novo item AGUARDANDO_APROVACAO) e
-pode ser reenfileirado imediatamente. Cenário: Resend fora do ar por 1h → 3 tentativas → FALHOU
-→ prepare-daily recria o item → nova tentativa no mesmo dia.
+## PARTE 2 — ACHADOS DA 2ª PASSADA
 
-### Isolamento multi-tenant no servidor (pocketbase/hooks/tenant_isolation.js)
+### Comunicação / e-mail marketing
 
-**C-1 (CRÍTICO — coleções de e-mail marketing/NF fora da lista):** a lista TENANT*COLLECTIONS
-inclui campaign*\* e email_templates, mas NÃO inclui `nf_emissores`, `nf_fechamentos`,
-`email_sequences`, `email_sequence_logs` nem `email_sequence_state`. Se essas coleções existem
-sem regra de API restritiva, um usuário da org parceira pode listar/editar emissores, fechamentos
-de NF e sequências de drip da CRED10MIX pela API (a UI esconde, a API não). Confirmar regras por
-coleção e adicioná-las ao hook/lista.
+**A1 — MÉDIO — Parceiro pode editar sequência drip e config de aniversário de outra organização (incluindo a GLOBAL)**
 
-**C-2 (MÉDIO — filtro com interpolação direta):** `params['filter'] = clientFilter ? '(' +
-clientFilter + ') && organization = "..."'` reusa o filtro do cliente; PocketBase valida a
-linguagem de filtro, mas org é interpolada de dentro do token de auth (não do request) — risco
-baixo. Ponto de atenção, não exploração.
+- `src/services/drip-sequences.ts:62-66` (`updateDripSequence`) e `:139-153` (`updateBirthdayConfig`) atualizam por id sem verificação de organização, e as coleções `email_sequences` / `birthday_emails_config` **não estão** em `TENANT_COLLECTIONS` (`pocketbase/hooks/tenant_isolation.js:14-19`) — sem bloqueio server-side.
+- Agravante específico: `getBirthdayConfig` (`drip-sequences.ts:125-133`) aceita como fallback o registro **global** (`organization = ""`); se o parceiro abrir a aba e a config encontrada for a global, `updateBirthdayConfig` grava por cima do texto usado por **todas** as organizações.
+- **Reprodução**: parceiro da org B → Comunicação → Drip → editar passo/assunto de sequência seeded da org A (ou salvar config de aniversário resolvida como global) → registro da outra org é alterado.
+- **Sugestão**: incluir essas coleções no `TENANT_COLLECTIONS` (ou regras de API por organização) e, na UI, permitir editar somente registro da própria org.
 
-**C-3 (MÉDIO — estorno/finance sem conferir org):** `/backend/v1/finance/estorno`
-(financial_history_guard.js) valida papel, mas não confere se o recebimento original pertence à
-organização do usuário. Usuário de org parceira com id de recebimento da CRED10MIX consegue
-estornar valor de outra org (o id precisa ser conhecido, mas é um UUID exposto nas telas?).
-Corrigir: conferir organization do recebimento vs auth.
+**A2 — MÉDIO — Contagem "enviados no mês" errada nos primeiros dias do mês (fuso UTC)**
 
-**C-4 (BAIXO — backup/restore sem org):** backup_restore.js restaura registros sem preservar/
-atribuir organization — restauração produção pode recriar registros sem org (visíveis só ao
-admin) ou misturar orgs.
+- `src/components/comunicacao/DripSequencesTab.tsx:61-66` e `:200-206` comparam `l.data_envio.substring(0,7)` com `new Date().toISOString().substring(0,7)` — `toISOString()` é **UTC**. De dia 1º até dia 3 de cada mês (UTC-3), o mês UTC é o anterior: os cartões "X e-mails enviados no mês" mostram o mês anterior e zeram o atual.
+- **Reprodução**: em 1º/fev, e-mail drip enviado em 31/jan 23h (BRT) entra na contagem de fevereiro. **Sugestão**: comparar com data local (`extractDateOnly`/`toLocalDate` de `src/lib/utils.ts`).
 
-### Confirmação via schema live (db_describe_object)
+**A3 — MÉDIO — `IndividualTab` ignora mudanças posteriores de `initialClientId`/`initialSubject`/`initialBody`**
 
-**C-1 CONFIRMADO (CRÍTICO):** `email_sequences`, `email_sequence_logs` e `campaign_queue` têm
-APENAS regra `@request.auth.id != ''` — qualquer usuário autenticado de qualquer org lê/escreve.
-`nf_fechamentos` TEM regras por org (correto), mas `email_sequences`/logs/queue não. O hook
-tenant_isolation também não cobre essas coleções. Qualquer usuário da org parceira pode ler
-(corpos de e-mail, listas de clientes contactados) e ALTERAR/EXCLUIR sequências e fila da
-CRED10MIX via API. Mesma verificação pendente para campaign_automations, campaign_send_logs,
-nf_emissores, system_backups.
+- `src/components/comunicacao/IndividualTab.tsx:67-81`: a sincronização de props foi escrita dentro de `useState(() => {...})` (uso incorreto — é um _initializer_ de estado, não efeito). Roda uma única vez no primeiro render; se a tela for reaberta com outro cliente/assunto pré-preenchido **sem remontar o componente**, os campos ficam com o conteúdo antigo. Funciona hoje enquanto a navegação remonta a rota, mas quebra silenciosamente se isso mudar (ex.: mudança de aba dentro da mesma página de Comunicação).
+- **Sugestão**: trocar por `useEffect` dependente das props iniciais.
 
-CONFIRMADO também: `campaign_automations`, `campaign_send_logs` e `email_sequence_state` — todas
-só com `@request.auth.id != ''` (qualquer autenticado lê/escreve, cross-org). `nf_emissores` TEM
-regras por org (correto). `system_backups` restrita a Admin (correto). Total: 5 coleções de
-marketing expostas cross-org (email_sequences, email_sequence_logs, email_sequence_state,
-campaign_queue, campaign_automations, campaign_send_logs = 6).
+**A4 — BAIXO — Aprovação em lote de campanhas engole erros individualmente**
 
-**C-5 (MÉDIO — update em nf_fechamentos permite cross-org pelo admin?):** regra update de
-nf_fechamentos: role Admin edita QUALQUER org — ok por decisão; parceiro só edita da própria.
-Correto. Porém create permite `organization = @request.auth.organization` — mas não obriga
-preenchimento: um parceiro poderia criar com organization vazia? A regra exige que a org do
-registro = org do usuário quando tem org; registro com org vazia falha na regra (`organization =
-@request.auth.organization` com org vazia do registro ≠ org do usuário). OK.
+- `src/services/campaigns.ts:185-196` (`approveAllQueueItems`): `catch { /* ignore */ }` por item — a função retorna o total aprovado, mas itens que falharam (ex.: registro já alterado por outro usuário) desaparecem sem aviso; o operador acredita que todos foram aprovados. **Sugestão**: coletar ids com falha e reportar no toast.
 
-### Notas Fiscais (src/components/financial/NotasFiscaisTab.tsx)
+**A5 — BAIXO — `window.open` do WhatsApp sem `noopener`**
 
-**NF-1 (MÉDIO — trocar o ANO antes do Mês salta a competência p/ Janeiro):** `competencia` é
-"MM/YYYY"; ao trocar o ANO com mês indefinido, `setCompetencia(`${mesStr || '01'}/${v}`)` grava
-"01/2027" silenciosamente. Cenário: aba Notas Fiscais → clique direto no Ano → a grade e os
-lançamentos passam a mostrar/carregar JANEIRO sem aviso. Arquivo: NotasFiscaisTab.tsx ~971.
+- `src/components/comunicacao/IndividualTab.tsx:252`: `window.open('https://wa.me/...', ...)` sem `, 'noopener'` — reverso de tabnabbing (página aberta pode manipular `window.opener`). Risco baixo (destino fixo do WhatsApp), correção de uma linha.
 
-**NF-2 (MÉDIO — blurs encadeados disparam upserts paralelos na mesma linha):** todo onBlur
-chama handleSalvarLinha (Nº NF, Emissão, Bruto, ISS, Líquido ~1134-1182). TAB rápido pela linha
-= um upsert por campo, em paralelo, sem debounce nem fila: com rede lenta, o último blur pode
-ser respondido antes do primeiro e o payload antigo (last-write-wins) sobrescrever dados novos.
-Repro: digitar Nº NF, Tab→Bruto, digitar, Tab→ISS rápido… ver "salvando…" simultâneo em 2+
-campos. savingRows só desabilita o CHECKBOX, não os outros inputs da linha.
-Arquivo: NotasFiscaisTab.tsx handleSalvarLinha ~658; guard savingRows parcial.
+### Lembretes
 
-**NF-3 (BAIXO — "Marcar todos" cria lançamentos zerados):** handleMarcarTodos (~769) faz upsert
-em TODAS as linhas visíveis, inclusive sem valor → cria nf_fechamentos com bruto/iss/líquido=0
-só para marcar impressão; o total "X lançamento(s)" passa a contar lançamentos vazios.
-Repro: competência nova, sem valores, "Marcar todos".
+**A6 — MÉDIO — No diálogo de criar lembrete não dá para voltar a "Nenhum (Lembrete Geral)"**
 
-**NF-4 (BAIXO — total não inclui rascunho não salvo):** `totais` (~518) soma só o que já está
-no banco; valor digitado e ainda não "blurado" não aparece no total até o save automático.
-Transitório, mas o usuário vê o total "atrasado" durante a digitação.
+- `src/pages/RemindersPage.tsx:800-814`: o Select de "Cliente Vinculado (opcional)" do diálogo de **criação** não possui o item "Nenhum" (o diálogo de **edição** tem, linhas 868-885, valor `_none`). Uma vez escolhido um cliente, o usuário não consegue desvincular; para "limpar" precisa fechar e reabrir o diálogo. Gravação em si está correta (campo opcional); é perda de funcionalidade/UX, não de dado.
 
-**NF-5 (BAIXO — Enter no checkbox da grade alterna a marcação):** onKeyDown do Checkbox (~1099)
-trata Enter como toggle (além do espaço nativo). Navegando por Enter, a nota é marcada sem
-querer — e o toggle cria lançamento vazio se a linha não tinha.
+**A7 — BAIXO — Labels de formulário não associadas aos controles**
 
-### Cálculos financeiros (src/lib/financial-calcs.ts)
+- `src/pages/RemindersPage.tsx:783-829` e `:851-901`: `<Label>` sem `htmlFor`/`id` nos Selects/Input/Textarea dos diálogos de criar/editar — leitores de tela não anunciam o rótulo. Corrigir com `htmlFor` + `id` (ou `FormLabel` do kit).
 
-**CALC-1 (BAIXO — janela de virada: dias de atraso contados com data UTC):** calculateElapsedDays
-sem todayStr usa `new Date().toISOString()` (data UTC). No Brasil (UTC−3), entre 21:00 e 23:59
-locais a "data de hoje" já é o dia seguinte → o alerta de comissão +60 dias entra/renova uma
-noite antes. Impacto mínimo (1 dia). Arquivo: financial-calcs.ts ~453 (calculateElapsedDays).
+**A8 — BAIXO — `aria-label` de checkbox usa id bruto do registro**
 
-**CALC-2 (MÉDIO — "Saldo a receber" zera recebido além do previsto):** computePendingCommissions
-(~140) usa `Math.max(0, previsto − recebido)` POR APÓLICE. Se um recebimento foi lançado com
-valor maior que o previsto (erro de digitação ou comissão paga integralmente com bônus), o
-excedente é escondido — a tela mostra saldo 0, mas o total recebido do período (outra função)
-continua contando. Nas telas que somam "previsto − recebido" o excedente desaparece do sistema
-(não aparece como sobra nem como alerta). Repro: A Receber → lançar baixa com valor acima da
-comissão prevista → o card de saldo não mostra nada, sem nenhum aviso de diferença.
-Arquivo: financial-calcs.ts ~156.
+- `src/pages/RemindersPage.tsx:626`: `Selecionar lembrete ${r.id}` expõe o id interno ao leitor de tela; usar o tipo/nome do cliente. (O `aria-label` da seleção geral, linha 577, está correto.)
 
-**CALC-3 (BAIXO — pendências 60d usa só valor BRUTO):** computePendenciasComissao60 abate
-recebimentos pelo valor_bruto e compara com valor_previsto bruto — consistente entre si; ok.
-MAS o fallback sem previsões (~609) subtrai ISS da apólice do previsto e compara com bruto
-recebido — se a seguradora credita líquido na conta, o saldo nunca zera (sobra o ISS). Cenário:
-apólice sem comissao_prevista + baixa pelo valor líquido do extrato → alerta 60d fica eterno.
-Arquivo: financial-calcs.ts ~609-619.
+**A9 — BAIXO — Espaço solto no JSX da tabela**
 
-### Multi-tenancy no frontend (src/lib/tenant.ts + serviços)
+- `src/pages/RemindersPage.tsx:738`: `)}{' '}` após o `map` do `<tbody>` renderiza um nó de texto solto dentro da tabela. Cosmético; remover o `{' '}`.
 
-**TEN-1 (CRÍTICO — baixa de extrato cria registros sem organização):** withOrgFilter só filtra
-leitura; quem GRAVA é o serviço. Verificar cada create/update: ImportarExtratoModal →
-executarBaixaEmLote (extrato-service.ts) cria comissao_recebimentos/communications/recebimentos
-legado — se o payload não seta `organization`, o registro nasce órfão: o parceiro nunca vê a
-baixa que fez, e a CRED10MIX não vê (registro invisível para ambos — visível só Admin).
-Arquivo: extrato-service.ts executarBaixaEmLote; conferir payload de cada create.
+### Conciliação Mensal / Custos Fixos
 
-**TEN-2 (MÉDIO — filtros dependem do cliente lembrar de chamar withOrgFilter):** cada serviço
-aplica o filtro manualmente; qualquer serviço novo esquece. Varredura por collection sem
-withOrgFilter: clients.ts getClients USA? Confirmar um a um. Risco: qualquer lista sem filtro
-mostra dados de outra org na tela do parceiro.
-Arquivo: grep comOrgFilter em services/\*.ts vs lista de serviços.
+- `src/pages/ConciliacaoMensal.tsx`, `src/services/conciliacoes.ts`, `src/pages/CustosFixos.tsx`, `src/components/CustoFixoFormDialog.tsx` e `src/services/custos-fixos.ts` foram lidos nesta passada: `conciliacoes` e `custos_fixos` **estão** em `TENANT_COLLECTIONS` (`tenant_isolation.js:16-17`), com bloqueio server-side de leitura/escrita cross-org — bom.
+- **Nenhum achado de DADOS confirmado com citação de linha nesta sessão** para esses dois módulos (os destaques de leitura se perderam antes da redação do relatório — anotado honestamente em vez de inventado). Recomendo incluí-los com os hooks `recurring_costs_auto.js` (geração de custos recorrentes — verificar duplicidade de lançamentos gerados) numa eventual 3ª passada focada.
 
-**TEN-3 (BAIXO — getOrgId do admin 'ALL' pode virar filtro vazio):** com filtro 'ALL' o admin
-espera ver tudo; se withOrgFilter trata org 'ALL' como filtro vazio ok, mas se algum serviço
-compara org === undefined vs 'ALL' de forma diferente, listas divergem entre telas.
-Arquivo: tenant.ts + use-org-filter.tsx.
+### Parsers de propostas (não-Azul/Porto)
 
-### Baixa de extrato / recebimentos de comissão (extrato-service.ts, comissao-recebimentos.ts)
+- Testes de fixture reais existem para Allianz (moto), Bradesco, HDI e Mapfre (`src/services/importacao/proposta-*fixture-real.test.ts`), o que reduz o risco de regressão silenciosa.
+- **Nenhum achado confirmado com citação de linha nesta sessão** para as variantes Allianz/Bradesco/HDI/Mapfre de `src/services/importacao/proposta-parsers.ts` (arquivo de 6.086 linhas; os trechos lidos não ficaram retidos até a redação). Lembrar a regra da casa: para bugs de extração, pedir primeiro o **"Copiar relatório de extração"** do usuário.
 
-**EXT-1 (CONFIRMADO CRÍTICO — baixa em lote grava SEM organização):** createComissaoRecebimento
-(comissao-recebimentos.ts ~479) monta o payload SEM `organization`. executarBaixaEmLote e
-import_lots/import_rows idem (extrato-service.ts ~397, ~454). Também atualiza `policies`
-(~423) e cria recebimentos_legados sem org. Se a API de comissao_recebimentos tiver regra por
-org (conferir), o parceiro recebe erro ao baixar; se não tiver, o registro nasce órfão e
-com withOrgFilter na leitura ele desaparece: a baixa feita pelo parceiro "sumiu" para ele.
-Repro: logar como parceiro → Financeiro → Importar extrato → baixar linha aprovada →
-recarregar tela: a linha não volta a aparecer na lista do parceiro.
-Arquivo: extrato-service.ts executarBaixaEmLote; comissao-recebimentos.ts createComissaoRecebimento.
+### Hooks de servidor — dados sensíveis em logs
 
-**EXT-2 (MÉDIO — reconciliarExtratoComBanco ignora o filtro de org na conferência):**
-reconciliarExtratoComBanco (~88) carrega policies, comissoes_previstas, comissao_recebimentos e
-recebimentos_legados SEM withOrgFilter (getFullList puro). Para o parceiro isso é só perda de
-performance, mas para o ADMIN com seletor de org ativo a conferência cruza com apólices de
-outra org — a mesma apólice nº existente em duas orgs casa com a linha do extrato da org
-errada. Repro: admin com filtro "CRED10MIX" ativo importa extrato de apólice que só existe na
-org parceira → linha casa como APROVADO e baixa na apólice da outra org.
-Arquivo: extrato-service.ts ~93-101.
+- `pocketbase/hooks/tenant_isolation.js` lido integralmente: rotas de organizações (linhas 114-215) exigem auth e checam papel (Admin/Administrador) e organização do ator (linhas 149-152, 193-196) — correto.
+- Drip/campanhas/aniversário/crons lidos nesta passada; a lógica dos hooks é inline nas callbacks (limitação documentada do JSVM) e respeita o teto de envio (100/dia, 3.000/mês) — comportamento correto por decisão do usuário. Logs de envio gravam e-mail do destinatário e mensagem em `email_sequence_logs`/`campaign_send_logs`/`birthday_email_logs` — é dado operacional legítimo; o ponto de exposição real é o **M4** (essas coleções fora do isolamento server-side), já listado acima.
 
-**EXT-3 (MÉDIO — casamento por número sem considerar org):** o mapa policyByApolice
-(~107-118) é global: se a mesma proposta nº "123" existir em duas organizações (caso real
-quando parceiro e matriz atendem o mesmo cliente), a linha do extrato casa com a PRIMEIRA
-apólice encontrada — baixa na apólice da org errada. Relacionado a EXT-2; a correção é filtrar
-as buscas por organização antes de montar os mapas.
+---
 
-**EXT-4 (BAIXO — atualização de nº de apólice sobrescreve sem conferir dono):** em
-executarBaixaEmLote (~420) o nº da apólice é gravado em p.id sem validar organização —
-complementa EXT-2/EXT-3.
+## PARTE 3 — LISTA CONSOLIDADA GERAL
 
-### Comissões (comissao-recebimentos.ts)
+### Já corrigido/resolvido (não re-reportar como novo)
 
-**COM-1 (MÉDIO — status "Recebida" com baixa parcial acima do previsto):** reconciliar
-PASSO 1 (~111): o saldo restante usa Math.max(0, ...) — recebido acima do previsto satura.
-Aqui ok. Mas recalcularStatusApolice (~319) marca quitada = bruto >= previsto; se a apólice
-tem 2 previsões (endosso) e o usuário lança a baixa da 2ª antes da 1ª (fora de ordem), o
-PASSO 1 da reconciliação baixa a PREVISÃO 1 (vínculo direto só quando comissao_prevista
-preenchido; baixa manual sem vínculo cai no FIFO do PASSO 3 → baixa a mais antiga). Ok por
-desenho. Ponto real: status "Recebida" da previsão só é atualizado quando roda
-recalcularStatusApolice — se o recebimento for lançado por outra tela (baixa rápida, estorno),
-o status da previsão fica stale até a próxima baixa. Repro: lançar baixa via Conciliação →
-verificar aba A Receber: status da parcela não muda até outra ação.
-Arquivo: comissao-recebimentos.ts ~334-354.
+- Índice único NF recriado parcial na migração 1770000032; líquido NF = bruto − ISS auto-preenchido e editável.
+- Parsers Azul e Porto (Auto Sênior) — corrigidos na 0.0.282.
+- Filtro de organização client-side do admin (`use-org-filter`/`tenant.ts`) — decisão de projeto conhecida.
+- Regras de baixa de extrato (só pagamentos realizados) e seletores de ano 2026+ (`anos-selectores.ts`).
+- **M1** — refutado nesta passada: leitura por id cross-org é bloqueada por `tenant_isolation.js:62-65`.
 
-**COM-2 (BAIXO — idempotência frágil por valor):** gerarIdempotencyHash inclui o VALOR na
-chave (apolice+parcela+data+valor). Se a seguradora creditar valor diferente do previsto
-(extrato divergente aprovado manualmente), a 2ª importação do MESMO arquivo não reconhece a
-baixa anterior (chave diferente) → duplicidade. Repro: importar o mesmo extrato duas vezes
-tendo aprovado manualmente a linha divergente na 1ª vez → aparece como nova baixa.
-Arquivo: extrato-service.ts gerarIdempotencyHash ~77.
+### Ainda precisa correção (prioridade sugerida)
 
-### Parsers de extrato (extrato-parsers.ts) — formatos NÃO recentemente corrigidos
+| Prioridade   | Achado                                                                                  | Onde                                                     |
+| ------------ | --------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 1 (primeiro) | **M4** — coleções de e-mail/NF fora do isolamento server-side (`TENANT_COLLECTIONS`)    | `pocketbase/hooks/tenant_isolation.js:14-19` + API rules |
+| 2            | **A1** — parceiro edita sequência drip / config global de aniversário de outra org      | `drip-sequences.ts:62-66,139-153`                        |
+| 3            | **M3** — falha de previsão de comissão silenciada no endosso                            | `endorsements.ts` + `previsoes-comissao.ts`              |
+| 4            | **A2** — contagem "no mês" com fuso UTC                                                 | `DripSequencesTab.tsx:61-66,200-206`                     |
+| 5            | **A3** — props iniciais de `IndividualTab` não re-sincronizam                           | `IndividualTab.tsx:67-81`                                |
+| 6            | **A6** — sem "Nenhum" no criar lembrete                                                 | `RemindersPage.tsx:800-814`                              |
+| 7            | **A4/A5/A7/A8/A9** — baixos (erros engolidos, noopener, labels, aria-label, espaço JSX) | ver Parte 2                                              |
 
-**PXT-1 (CRÍTICO — Porto atribui valores às colunas erradas):** parsePortoSeguro (l.244-252)
-assume a ordem "moedas[0]=prêmio, penúltimo=bruto, último=líquido" SEM ler os cabeçalhos.
-No extrato real da Porto a ordem das colunas muda (comissão bruta, impostos, líquido, prêmio).
-Repro: Financeiro → Importar extrato → arquivo Porto com colunas Prêmio após Comissão →
-"prêmio" sai com valor de comissão e os IMPOSTOS são recalculados como bruto−líquido
-(=0 quando só há bruto+líquido), e o total gravado na baixa sai errado.
-Arquivo: extrato-parsers.ts parsePortoSeguro ~235-252.
+### Confirmações pendentes para 3ª passada
 
-**PXT-2 (CRÍTICO — impostos deduzidos 2x na baixa):** em parsePortoSeguro/parseBradesco
-(~268, ~436) impostos = bruto − líquido, e o serviço depois grava valor_bruto = comissaoBruta,
-valor_liquido = liquidoPago. Mas na UI (ImportarExtratoModal) o usuário aprova vendo "comissão
-bruta" e "líquido": se editar o líquido para conferir com o banco, a baixa grava
-descontos_impostos = bruto−liquido que já estava embutido — conferir também
-parseDataFlexivel: dataCredito aceita a PRIMEIRA data da linha (data de movimento, não de
-crédito) — baixa pode cair no mês errado. Repro: extrato com data de movimento em 30/11 e
-crédito em 02/12 → baixa gravada em novembro; fechamento de competência fica errado.
-Arquivo: extrato-parsers.ts (todos os parsers) + ImportarExtratoModal.tsx.
+- M4: conferir as **API rules** de `email_sequences`, `email_sequence_logs`, `birthday_emails_config`, `birthday_email_logs`, `nf_fechamentos`, `nf_emissores` (o bloqueio do hook não as cobre).
+- Conciliação Mensal e Custos Fixos: revisar `recurring_costs_auto.js` quanto a lançamentos recorrentes duplicados.
+- Parsers Allianz/Bradesco/HDI/Mapfre: apenas com "Copiar relatório de extração" de casos reais do usuário.
 
-**PXT-3 (MÉDIO — detecção de formato por nome do arquivo):** detectarFormatoExtrato (l.28-93)
-usa nomeLower.includes('bra') — QUALQUER arquivo com "bra" no nome (ex: "extrato-bradesco-
-novembro" ok, mas "obras-2026.xlsx" também contém "bra"!) é tratado como Bradesco.
-Repro: importar arquivo "obras-novembro.xlsx" (extrato genérico) → cai no parser Bradesco e
-as linhas saem com proposta/apólice vazias ou erradas.
-Arquivo: extrato-parsers.ts l.55.
-
-**PXT-4 (MÉDIO — parser genérico ignora líquido/negativos):** parseGenerico (l.925) filtra
-moedas > 0 e pega a ÚLTIMA como valor; extratos com colunas débito/crédito separadas (ou
-valores negativos de estorno) são lidos como positivos ou ignorados. Estornos de comissão no
-extrato nunca são baixados como negativo.
-Arquivo: extrato-parsers.ts parseGenerico ~925.
-
-**PXT-5 (BAIXO — data default "hoje" nos parsers):** Porto/Tokio/Mapfre/Susep/Genérico usam
-dataCredito || hoje (l.265, 433, 563, 697, 806, 939). Extrato sem data legível → baixa
-gravada com data de HOJE (silenciosa). Melhor seria marcar linha como problemática.
-Arquivo: extrato-parsers.ts (todos).
-
-**PXT-6 (BAIXO — segurado pode capturar palavra de produto):** heurística de segurado
-(l.224-232, 394-403, 528-535, 653-660) aceita qualquer texto alfabético >5-6 chars que não
-contenha o nome da seguradora: nomes como "Frota Empresarial" ou "Auto Frotista" (produtos)
-são gravados como nome do segurado. Repro: linha de extrato Tokio com produto "Frota
-Empresarial" antes do nome do cliente → cliente exibido como "Frota Empresarial".
-Arquivo: extrato-parsers.ts.
-
-**PXT-7 (BAIXO — Tokio nunca grava impostos):** parseTokioMarine l.566 fixa impostos: 0
-"Tokio normalmente traz valor líquido direto" — se o extrato vier com imposto na linha,
-impostos=0 e bruto=líquido → valor_liquido da baixa sai inflado.
-Arquivo: extrato-parsers.ts parseTokioMarine ~566.
-
-**PXT-8 (BAIXO — SUSEP: bruto = última moeda):** parseSusepDetalhado l.788: bruto = última
-moeda e liquido = bruto — se o arquivo traz "comissão" + "impostos" + "líquido" separados
-(3 moedas), bruto sai com o LÍQUIDO e a comissão fica errada.
-Arquivo: extrato-parsers.ts parseSusepDetalhado ~786-793.
-
-**PXT-9 (BAIXO — parcela falsa no Porto):** l.214: qualquer número ≤36 nas 5 primeiras
-colunas vira "parcela" — o nº da parcela pode capturar um dia do mês ou sufixo de proposta,
-gravando parcela errada (afeta chave de idempotência → duplicidade de baixa).
-Arquivo: extrato-parsers.ts parsePortoSeguro ~214.
+_Fim do relatório da 2ª passada. Nenhum comportamento do app foi alterado._
