@@ -60,6 +60,7 @@ import { getErrorMessage } from '@/lib/pocketbase/errors'
 import { useToast } from '@/hooks/use-toast'
 import { formatCurrency, formatCurrencyDisplay } from '@/lib/utils'
 import { maskCnpj } from '@/lib/document-validators'
+import { gerarAnosSeletores } from '@/lib/anos-selectores'
 import {
   exportNfFechamentoPDF,
   exportNfFechamentoExcel,
@@ -94,10 +95,7 @@ const MESES = [
 ]
 
 function anosDisponiveis(): number[] {
-  const atual = new Date().getFullYear()
-  const anos: number[] = []
-  for (let a = atual + 2; a >= atual - 4; a--) anos.push(a)
-  return anos
+  return gerarAnosSeletores()
 }
 
 /**

@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/select'
 import { FilterState } from '@/types'
 import { DatePeriod, formatBRDate } from '@/lib/date-filter'
+import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
 
 export interface FinancialPeriodSelectorProps {
   filters: FilterState
@@ -24,7 +25,7 @@ export interface FinancialPeriodSelectorProps {
   mostrarAtalhos?: boolean
 }
 
-const ANOS = ['2024', '2025', '2026', '2027']
+const ANOS = gerarAnosSeletoresStr()
 
 const MESES = [
   { value: '1', label: 'Janeiro' },

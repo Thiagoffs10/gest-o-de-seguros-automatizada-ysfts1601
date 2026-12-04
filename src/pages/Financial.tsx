@@ -84,6 +84,7 @@ import { usePermissions } from '@/hooks/use-permissions'
 import { matchDocument } from '@/lib/document-validators'
 import { todayLocalDate, formatDateDisplay } from '@/lib/utils'
 import { computePeriodFromFilters, isDateInPeriod, isCompetenciaInPeriod } from '@/lib/date-filter'
+import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
 import {
   calcNetCommission,
   computePendenciasComissao60,
@@ -1775,7 +1776,7 @@ export default function Financial() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="ALL">Todos os anos</SelectItem>
-                      {['2024', '2025', '2026', '2027'].map((y) => (
+                      {gerarAnosSeletoresStr().map((y) => (
                         <SelectItem key={y} value={y}>
                           {y}
                         </SelectItem>

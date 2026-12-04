@@ -1,3 +1,5 @@
+import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
+
 export const BRAZILIAN_STATES = [
   'AC',
   'AL',
@@ -57,7 +59,12 @@ export const MONTHS = [
   { value: '12', label: 'Dezembro' },
 ]
 
-export const YEARS = ['ALL', '2027', '2026', '2025', '2024', '2023']
+/**
+ * Legado — use gerarAnosSeletoresStr() de '@/lib/anos-selectores' para
+ * montar a lista de anos dos seletores (janela 2026 → ano corrente +1).
+ * Mantido só para compatibilidade: 'ALL' + anos a partir de 2026.
+ */
+export const YEARS = ['ALL', ...gerarAnosSeletoresStr()]
 
 export function buildFilterString(filters: any): string {
   const parts: string[] = []

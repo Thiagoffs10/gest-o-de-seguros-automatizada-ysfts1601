@@ -69,6 +69,7 @@ import {
   computeAverageCommissionPercent,
 } from '@/lib/financial-calcs'
 import { generateConciliacaoPDF } from '@/lib/conciliacao-pdf'
+import { gerarAnosSeletores } from '@/lib/anos-selectores'
 
 const MONTHS = [
   'Janeiro',
@@ -1079,7 +1080,7 @@ export default function ConciliacaoMensal() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {[2024, 2025, 2026].map((y) => (
+              {gerarAnosSeletores().map((y) => (
                 <SelectItem key={y} value={String(y)}>
                   {y}
                 </SelectItem>

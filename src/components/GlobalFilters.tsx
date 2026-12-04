@@ -1,5 +1,6 @@
 import { FilterState, Parceiro, Seguradora } from '@/types'
-import { YEARS, MONTHS, TIPOS_DE_SEGURO } from '@/lib/constants'
+import { MONTHS, TIPOS_DE_SEGURO } from '@/lib/constants'
+import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
 import {
   Select,
   SelectContent,
@@ -62,7 +63,7 @@ export function GlobalFilters({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="ALL">Todos</SelectItem>
-            {YEARS.filter((y) => y !== 'ALL').map((y) => (
+            {gerarAnosSeletoresStr().map((y) => (
               <SelectItem key={y} value={y}>
                 {y}
               </SelectItem>
