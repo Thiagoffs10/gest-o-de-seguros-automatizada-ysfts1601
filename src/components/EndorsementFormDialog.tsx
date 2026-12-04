@@ -203,21 +203,36 @@ export function EndorsementFormDialog({
         })
         toast({ title: 'Endosso atualizado com sucesso!' })
       } else {
-        await createEndorsement({
-          policy: policy.id,
-          tipo,
-          data_endosso: dataEndosso,
-          numero_proposta: numeroProposta,
-          placa,
-          chassi,
-          modelo_veiculo: modeloVeiculo,
-          ano_fabricacao: anoFabricacao === '' ? undefined : Number(anoFabricacao),
-          ano_modelo: anoModelo === '' ? undefined : Number(anoModelo),
-          valor_bruto: vBruto,
-          valor_liquido: vLiq,
-          comissao_percent: taxaEfetiva,
-          observacao,
-        })
+        await createEndorsement(
+          {
+            policy: policy.id,
+            tipo,
+            data_endosso: dataEndosso,
+            numero_proposta: numeroProposta,
+            placa,
+            chassi,
+            modelo_veiculo: modeloVeiculo,
+            ano_fabricacao: anoFabricacao === '' ? undefined : Number(anoFabricacao),
+            ano_modelo: anoModelo === '' ? undefined : Number(anoModelo),
+            valor_bruto: vBruto,
+            valor_liquido: vLiq,
+            comissao_percent: taxaEfetiva,
+            observacao,
+          },
+          {
+            onFinanceiroResultado: (r) => {
+              if (!r.previsaoCriada && r.previsaoErro) {
+                // Aviso VISÍVEL: o endosso foi gravado, mas a previsão de comissão não.
+                toast({
+                  title: 'Atenção: previsão de comissão não criada',
+                  description: `${r.previsaoErro} O endosso foi salvo — abra o Financeiro e verifique se a pendência precisa ser lançada manualmente.`,
+                  variant: 'destructive',
+                  duration: 12000,
+                })
+              }
+            },
+          },
+        )
         toast({
           title: 'Endosso cadastrado com sucesso!',
           description:

@@ -16,7 +16,8 @@ function buildTenantHooks() {
     'tipos_seguro,conciliacoes,parceiro_pagamentos,parceiro_debitos,modelos_comissao,' +
     'comissoes_previstas,comissao_recebimentos,produtos,endorsements,import_lots,import_rows,' +
     'sistema_alertas,recebimentos_legados,campaign_automations,campaign_queue,campaign_send_logs,' +
-    'email_templates'
+    'email_templates,email_sequences,email_sequence_state,email_sequence_logs,' +
+    'birthday_emails_config,birthday_email_logs,nf_fechamentos,nf_emissores'
 
   onRecordsListRequest(function (e) {
     var auth = e.auth

@@ -292,14 +292,26 @@ export const syncExpiredPolicies = async (policies: Policy[]): Promise<Policy[]>
     return p
   })
 
-  // Se houver apólices que expiraram, atualiza de forma assíncrona no backend
+  // Se houver apólices que expiraram, atualiza de forma assíncrona no backend.
+  // Cada transição é registrada (id da apólice, de → para) para auditoria.
   if (toUpdate.length > 0) {
+    console.info(
+      `[syncExpiredPolicies] ${toUpdate.length} apólice(s) Ativa → Vencida em ${today}:`,
+      toUpdate.map((p) => ({ id: p.id, de: 'Ativa', para: 'Vencida', end_date: p.end_date })),
+    )
     Promise.allSettled(
       toUpdate.map((p) =>
         pb
           .collection('policies')
           .update(p.id, { status: 'Vencida' })
-          .catch(() => {}),
+          .then(() => {
+            console.info(
+              `[syncExpiredPolicies] transição gravada — apólice ${p.id} (${p.policy_number || 'sem número'}): Ativa → Vencida`,
+            )
+          })
+          .catch((err) => {
+            console.warn(`[syncExpiredPolicies] falha ao gravar Vencida na apólice ${p.id}:`, err)
+          }),
       ),
     ).catch(() => {})
   }

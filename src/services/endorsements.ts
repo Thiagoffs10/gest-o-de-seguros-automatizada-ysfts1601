@@ -128,9 +128,20 @@ export function computeEndorsementFinancialStatus(
  * 3. Se valor_liquido == 0: histórico operacional, NÃO cria previsão
  * 4. Se valor_liquido < 0: lança ajuste/estorno proporcional em comissao_recebimentos (NUNCA recebimento negativo)
  */
+export interface EndossoFinanceiroResultado {
+  /** true quando a previsão/ajuste financeiro foi gravado (ou quando não havia o que gravar). */
+  previsaoCriada: boolean
+  /** Mensagem de erro quando a criação da previsão falhou — para aviso visível ao usuário. */
+  previsaoErro?: string
+}
+
 export async function createEndorsement(
   data: CreateEndorsementPayload,
-  options?: { skipBackfillBase?: boolean },
+  options?: {
+    skipBackfillBase?: boolean
+    /** Callback de resultado financeiro: permite avisar o usuário quando a previsão falha. */
+    onFinanceiroResultado?: (r: EndossoFinanceiroResultado) => void
+  },
 ): Promise<Endorsement> {
   if (!data.policy) {
     throw new Error('A apólice de origem é obrigatória para o endosso.')
@@ -186,6 +197,8 @@ export async function createEndorsement(
     formatDateForInput(data.data_endosso) || new Date().toISOString().split('T')[0]
   const { comp } = addMonthsToDateWithClamp(dataFormatada, 0)
 
+  const financeiro: EndossoFinanceiroResultado = { previsaoCriada: true }
+
   if (vLiquido > 0 && commValor > 0) {
     // 1. ENDOSSO POSITIVO: Criar comissao_prevista própria e identificável
     const stableKey = `prev_end_${endorsement.id}_1_${comp.replace('/', '_')}`
@@ -206,7 +219,11 @@ export async function createEndorsement(
         endorsement: endorsement.id,
       })
     } catch (err) {
-      console.warn('Possível colisão ou aviso ao criar comissão prevista de endosso:', err)
+      // Falha NÃO é mais engolida em silêncio: sinaliza para o chamador avisar o usuário.
+      const msg = String((err as any)?.message || (err as any)?.response?.message || err || '')
+      financeiro.previsaoCriada = false
+      financeiro.previsaoErro = `Falha ao criar a previsão de comissão do endosso (competência ${comp}): ${msg}`
+      console.warn('Falha ao criar comissão prevista de endosso:', err)
     }
   } else if (vLiquido < 0 && commValor < 0) {
     // 2. ENDOSSO NEGATIVO: Ajuste/estorno de comissão conforme arquitetura existente
@@ -246,6 +263,7 @@ export async function createEndorsement(
     }
   }
 
+  options?.onFinanceiroResultado?.(financeiro)
   return endorsement
 }
 
