@@ -111,6 +111,8 @@ const VALORES_INVALIDOS_OU_CABECALHOS = [
   'oferta escolhida',
   'nascimento',
   'data de nascimento',
+  'obrigatória',
+  'obrigatoria',
   'cpf',
   'cnpj',
   'dados gerais',
@@ -202,6 +204,18 @@ export function isNomePessoaValido(val?: string | null): boolean {
     lower.includes('esta proposta não pressupõe') ||
     lower.includes('esta proposta nao pressupoe') ||
     /0{5,}/.test(lower)
+  ) {
+    return false
+  }
+
+  // Fragmentos de tabelas de cobertura / células de franquia NUNCA são nomes de pessoa
+  // (bug Azul/Porto: a célula "Obrigatória)" da tabela de coberturas casava como nome do segurado)
+  if (/[()]/.test(clean)) return false
+  if (/R\$/i.test(clean) || /\d+\s*%/.test(clean)) return false
+  if (
+    /\bobrigat[óo]ri[oa]\b|valor\s+de\s+mercado|\bcolis[ãa]o\b|\binc[êe]ndio\b|\broubo\b|\bfurto\b|indeniza[çc][ãa]o|franquia/i.test(
+      lower,
+    )
   ) {
     return false
   }
@@ -789,6 +803,19 @@ export function parsePropostaTexto(text: string, nomeArquivo: string = ''): Prop
     cep: sanitizarTextoExtraido(segurado.cep) || undefined,
     email: sanitizarTextoExtraido(segurado.email) || undefined,
     telefone: sanitizarTextoExtraido(segurado.telefone) || undefined,
+  }
+
+  // Rede de segurança (Azul/Porto): o nome do segurado NUNCA pode ser fragmento da
+  // tabela de coberturas (ex: "Obrigatória)", "Furto) - Valor de mercado").
+  if (
+    (formato === 'AZUL_SEGUROS' || formato === 'PORTO_SEGURO') &&
+    seguradoSanitizado.tipoPessoa !== 'PJ' &&
+    seguradoSanitizado.nome &&
+    /[()]|r\$|obrigat|valor de mercado|furto|colis|inc[êe]ndio/i.test(
+      seguradoSanitizado.nome.toLowerCase(),
+    )
+  ) {
+    seguradoSanitizado.nome = ''
   }
 
   // Sanitizar condutor
@@ -1418,6 +1445,77 @@ function parseTabelaGfmLinhas(
   }
 }
 
+/**
+ * Extração POSICIONAL por rótulo em linha de tabela (pipes) — variações Azul/Porto:
+ * "|Segurado(a)||CLAUDIO SOARES DA SILVA||||||||||15/01/1968|Nascimento||CPF|371.643.094-34||"
+ * "|Condutor||CLAUDIO SOARES DA SILVA||||||||||||Nascimento 15/01/1968||CPF|371.643.094-34|"
+ * O nome é a primeira sequência de células textuais APÓS o rótulo (uma ou mais células);
+ * data de nascimento e CPF ficam na MESMA linha, em ordem livre (antes ou depois do nome).
+ * NUNCA casa por valores R$ / descrições de cobertura.
+ */
+function extrairPessoaPorRotuloTabela(
+  fonte: string,
+  rotuloRegex: RegExp,
+): { nome: string; dataNascimento: string; cpf: string } | null {
+  const isCandidatoInvalido = (c: string): boolean => {
+    if (!c) return true
+    const s = c.trim()
+    if (!s) return true
+    if (/^\d/.test(s)) return true
+    if (/R\$/i.test(s) || /%/.test(s) || /[()]/.test(s)) return true
+    if (
+      /obrigat[óo]ri[oa]|valor\s+de\s+mercado|furto|colis[ãa]o|inc[êe]ndio|roubo|indeniza[çc][ãa]o|franquia|parce?la/i.test(
+        s,
+      )
+    ) {
+      return true
+    }
+    // Rótulos de campo nunca são valores
+    if (/^(nome|nome do segurado|nome do condutor|segurado|condutor|proponente)\b/i.test(s)) {
+      return true
+    }
+    if (isTextoCabecalhoOuInvalido(s)) return true
+    return false
+  }
+
+  const linhas = fonte.split(/\r?\n/)
+  for (const rawLinha of linhas) {
+    const linha = rawLinha.trim()
+    if (!linha.includes('|')) continue
+    const m = rotuloRegex.exec(linha)
+    if (!m) continue
+
+    const depois = linha.substring(m.index + m[0].length)
+    const celulas = depois
+      .split('|')
+      .map((c) => c.trim())
+      .filter(Boolean)
+
+    // Nome = primeira sequência de células textuais consecutivas válidas
+    // (cobre tanto o nome inteiro numa célula quanto o nome partido em várias).
+    let candidato = ''
+    for (const celula of celulas) {
+      if (isCandidatoInvalido(celula)) break
+      if (!/^[A-Za-zÀ-ÿ' .-]+$/.test(celula)) break
+      candidato = candidato ? `${candidato} ${celula}` : celula
+      if (candidato.split(/\s+/).length >= 2) break // já tem nome + sobrenome
+    }
+
+    // Data de nascimento e CPF na MESMA linha, ordem livre
+    const dataM = /(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})/.exec(depois)
+    const cpfM = /([0-9]{3}\.?[0-9]{3}\.?[0-9]{3}-?[0-9]{2})/.exec(depois)
+
+    if (candidato && candidato.split(/\s+/).length >= 2 && isNomePessoaValido(candidato)) {
+      return {
+        nome: candidato,
+        dataNascimento: dataM ? parseDataFlexivel(dataM[1]) : '',
+        cpf: cpfM ? cpfM[1].replace(/\D/g, '') : '',
+      }
+    }
+  }
+  return null
+}
+
 function extrairSegurado(
   text: string,
   formato: SeguradoraPropostaFormato,
@@ -1650,6 +1748,28 @@ function extrairSegurado(
         if (nome && (cpfCnpj || dataNasc)) return
       }
     }
+  }
+
+  // EXTRAÇÃO POSICIONAL POR RÓTULO (linha de tabela com pipes) — variação Azul/Porto:
+  // "|Segurado(a)||CLAUDIO SOARES DA SILVA||||||||||15/01/1968|Nascimento||CPF|371.643.094-34||"
+  // O nome é lido POSICIONALMENTE após o rótulo "Segurado(a)" — NUNCA por casamento de
+  // valores R$ / descrições da tabela de coberturas. Data e CPF na mesma linha, ordem livre.
+  const extrairNomePosicionalSegurado = (fonte: string) => {
+    const resPos = extrairPessoaPorRotuloTabela(fonte, /^[|*\s]*segurado\s*(?:\(a\))?\s*[|:\s]+/i)
+    if (resPos && isNomePessoaValido(resPos.nome)) {
+      if (!nome) nome = resPos.nome
+      if (!dataNasc && resPos.dataNascimento) dataNasc = resPos.dataNascimento
+      if (!cpfCnpj && resPos.cpf && isValidCpf(resPos.cpf)) {
+        cpfCnpj = resPos.cpf
+        tipoPessoa = 'PF'
+      }
+    }
+  }
+  if (!nome && dadosGeraisText) {
+    extrairNomePosicionalSegurado(dadosGeraisText)
+  }
+  if (!nome) {
+    extrairNomePosicionalSegurado(textoUtilCliente)
   }
 
   // Executar prioritariamente o parser sequencial do segurado
@@ -3086,6 +3206,21 @@ function extrairCondutor(
           }
         }
       }
+    }
+  }
+
+  // 1.b Variação em linha de tabela (pipes) — Azul/Porto:
+  // "|Condutor||CLAUDIO SOARES DA SILVA||||||||||||Nascimento 15/01/1968||CPF|371.643.094-34|"
+  // Nome lido POSICIONALMENTE após o rótulo "Condutor" (nunca de células de cobertura).
+  if (!nomeCondutor) {
+    const condPos = extrairPessoaPorRotuloTabela(
+      text,
+      /^[|*\s]*condutor\s*(?:\(a\))?\s*(?:principal)?\s*[|:\s]+/i,
+    )
+    if (condPos && isNomePessoaValido(condPos.nome)) {
+      nomeCondutor = condPos.nome
+      if (condPos.cpf && isValidCpf(condPos.cpf)) cpfCondutor = condPos.cpf
+      if (condPos.dataNascimento) dataNasc = condPos.dataNascimento
     }
   }
 
