@@ -85,6 +85,7 @@ import { matchDocument } from '@/lib/document-validators'
 import { todayLocalDate, formatDateDisplay } from '@/lib/utils'
 import { computePeriodFromFilters, isDateInPeriod, isCompetenciaInPeriod } from '@/lib/date-filter'
 import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
+import { aplicarImpostoSeguradora } from '@/lib/comissao-bruto-liquido'
 import {
   calcNetCommission,
   computePendenciasComissao60,
@@ -3585,7 +3586,8 @@ export default function Financial() {
                       <tr>
                         <th className="p-3">Seguradora</th>
                         <th className="p-3 text-center">Pendências</th>
-                        <th className="p-3 text-right">Saldo a Receber</th>
+                        <th className="p-3 text-right">Saldo a Receber (Bruto)</th>
+                        <th className="p-3 text-right">Saldo Líquido</th>
                         <th className="p-3 text-right">Ação</th>
                       </tr>
                     </thead>
@@ -3609,6 +3611,15 @@ export default function Financial() {
                           </td>
                           <td className="p-3 text-right font-bold text-amber-700 text-sm">
                             R$ {fmtMoney(seg.saldoTotal)}
+                          </td>
+                          <td className="p-3 text-right text-slate-600 text-sm">
+                            R${' '}
+                            {fmtMoney(
+                              aplicarImpostoSeguradora(
+                                seg.saldoTotal,
+                                seguradoras.find((sx) => sx.id === seg.id),
+                              ),
+                            )}
                           </td>
                           <td className="p-3 text-right">
                             <Button
@@ -3635,6 +3646,22 @@ export default function Financial() {
                         </td>
                         <td className="p-3 text-right text-amber-800 text-sm">
                           R$ {fmtMoney(metrics.totalSeguradorasSaldo)}
+                        </td>
+                        <td className="p-3 text-right text-slate-600 text-sm">
+                          R${' '}
+                          {fmtMoney(
+                            Math.round(
+                              metrics.seguradorasBreakdown.reduce(
+                                (sumSeg, segL) =>
+                                  sumSeg +
+                                  aplicarImpostoSeguradora(
+                                    segL.saldoTotal,
+                                    seguradoras.find((sxL) => sxL.id === segL.id),
+                                  ),
+                                0,
+                              ) * 100,
+                            ) / 100,
+                          )}
                         </td>
                         <td className="p-3"></td>
                       </tr>
@@ -3680,10 +3707,19 @@ export default function Financial() {
                         </strong>
                       </div>
                       <div className="text-right">
-                        <span className="text-slate-500 block">Saldo a Receber</span>
+                        <span className="text-slate-500 block">Saldo a Receber (Bruto)</span>
                         <strong className="text-amber-700 text-sm">
                           R$ {fmtMoney(segData.saldoTotal)}
                         </strong>
+                        <span className="block text-[11px] text-slate-500">
+                          Líquido: R${' '}
+                          {fmtMoney(
+                            aplicarImpostoSeguradora(
+                              segData.saldoTotal,
+                              seguradoras.find((sx) => sx.id === segData.id),
+                            ),
+                          )}
+                        </span>
                       </div>
                     </div>
 
@@ -3695,9 +3731,9 @@ export default function Financial() {
                             <th className="p-2.5">Cliente</th>
                             <th className="p-2.5">Nº Proposta</th>
                             <th className="p-2.5">Competência / Parcela</th>
-                            <th className="p-2.5 text-right">Previsto</th>
+                            <th className="p-2.5 text-right">Previsto (Bruto)</th>
                             <th className="p-2.5 text-right">Recebido</th>
-                            <th className="p-2.5 text-right">Saldo</th>
+                            <th className="p-2.5 text-right">Saldo Bruto / Líquido</th>
                             <th className="p-2.5 text-center">Situação</th>
                           </tr>
                         </thead>
@@ -3731,6 +3767,15 @@ export default function Financial() {
                               </td>
                               <td className="p-2.5 text-right font-bold text-amber-700">
                                 R$ {fmtMoney(item.saldo)}
+                                <span className="block text-[10px] font-medium text-slate-500">
+                                  Líq. R${' '}
+                                  {fmtMoney(
+                                    aplicarImpostoSeguradora(
+                                      item.saldo,
+                                      seguradoras.find((sx) => sx.id === segData.id),
+                                    ),
+                                  )}
+                                </span>
                               </td>
                               <td className="p-2.5 text-center">
                                 <Badge
@@ -3759,6 +3804,15 @@ export default function Financial() {
                             </td>
                             <td className="p-2.5 text-right text-amber-700">
                               R$ {fmtMoney(segData.saldoTotal)}
+                              <span className="block text-[10px] font-medium text-slate-500">
+                                Líq. R${' '}
+                                {fmtMoney(
+                                  aplicarImpostoSeguradora(
+                                    segData.saldoTotal,
+                                    seguradoras.find((sx) => sx.id === segData.id),
+                                  ),
+                                )}
+                              </span>
                             </td>
                             <td></td>
                           </tr>
