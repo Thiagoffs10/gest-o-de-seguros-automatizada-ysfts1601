@@ -54,6 +54,10 @@ interface Props {
   saldoParcialRecebido: number
   comissoesNaoRecebidas: number
   saldoTotalAReceber: number
+  /** BRUTO do saldo a receber (bate com o mapa da seguradora). Quando ausente, exibe saldoTotalAReceber. */
+  saldoTotalAReceberBruto?: number
+  /** LÍQUIDO do saldo a receber (bruto - imposto da seguradora). */
+  saldoTotalAReceberLiquido?: number
   onComissaoRecebidaClick?: () => void
   onSaldoParcialClick?: () => void
   onComissoesNaoRecebidasClick?: () => void
@@ -109,6 +113,8 @@ export const FinancialSummaryCards = memo(function FinancialSummaryCards({
   saldoParcialRecebido,
   comissoesNaoRecebidas,
   saldoTotalAReceber,
+  saldoTotalAReceberBruto,
+  saldoTotalAReceberLiquido,
   onComissaoRecebidaClick,
   onSaldoParcialClick,
   onComissoesNaoRecebidasClick,
@@ -523,10 +529,27 @@ export const FinancialSummaryCards = memo(function FinancialSummaryCards({
                 <Clock className="w-4 h-4 text-amber-700 group-hover:scale-110 transition-transform" />
               </CardHeader>
               <CardContent className="px-3.5 pb-3">
-                <div className="text-lg font-extrabold text-amber-800">
-                  R$ {formatCurrency(saldoTotalAReceber)}
-                </div>
-                <p className="text-[11px] text-slate-600 mt-1">Resíduos parciais + Não recebidas</p>
+                {saldoTotalAReceberBruto !== undefined ? (
+                  <>
+                    <div className="text-lg font-extrabold text-amber-800">
+                      R$ {formatCurrency(saldoTotalAReceberBruto)}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      <span className="font-semibold text-amber-800">Bruto</span> (bate com a
+                      seguradora) • Líquido: R${' '}
+                      {formatCurrency(saldoTotalAReceberLiquido ?? saldoTotalAReceber)}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-lg font-extrabold text-amber-800">
+                      R$ {formatCurrency(saldoTotalAReceber)}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      Resíduos parciais + Não recebidas
+                    </p>
+                  </>
+                )}
                 <div className="text-right mt-1">
                   <span className="text-[10px] text-amber-800 font-bold group-hover:underline inline-flex items-center">
                     Ver todas as pendências <ChevronRight className="w-3 h-3 ml-0.5" />
