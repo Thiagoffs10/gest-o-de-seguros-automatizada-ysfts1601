@@ -3863,6 +3863,7 @@ export default function Financial() {
         recebimentos={recebimentos}
         receivedNetByPolicy={receivedNetByPolicy}
         period={period}
+        seguradoras={seguradoras}
       />
 
       {/* MODAL BLOCO 3: PROJEÇÃO POR COMPETÊNCIA */}

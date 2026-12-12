@@ -10,13 +10,14 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
-import { Policy, ComissaoRecebimento, ComissaoPrevista } from '@/types'
+import { Policy, ComissaoRecebimento, ComissaoPrevista, Seguradora } from '@/types'
 import { formatCurrency, formatDateDisplay } from '@/lib/utils'
 import {
   inferirCompetenciaRecebimento,
   reconciliarRecebimentosComPrevisoes,
 } from '@/services/comissao-recebimentos'
 import { DatePeriod, isCompetenciaInPeriod } from '@/lib/date-filter'
+import { aplicarImpostoSeguradora, getSeguradoraImpostoPct } from '@/lib/comissao-bruto-liquido'
 import {
   CheckCircle2,
   Clock,
@@ -45,6 +46,8 @@ export interface CompetenciaGroupData<T> {
   subtotalPrevisto: number
   subtotalRecebido: number
   subtotalSaldo: number
+  subtotalPrevistoLiquido?: number
+  subtotalSaldoLiquido?: number
   count: number
 }
 
@@ -100,6 +103,41 @@ export function compareCompetencias(aKey: string, bKey: string): number {
   return ma - mb
 }
 
+/** Valor em destaque na base BRUTO (bate com o mapa da seguradora) com o líquido rotulado ao lado. */
+function ValorDuplo({
+  bruto,
+  liquido,
+  baseLiquida = false,
+  corBruto = 'text-slate-900',
+  corLiquido = 'text-slate-500',
+}: {
+  bruto?: number
+  liquido: number
+  baseLiquida?: boolean
+  corBruto?: string
+  corLiquido?: string
+}) {
+  if (baseLiquida) {
+    return (
+      <span className="inline-flex flex-col items-end leading-tight">
+        <span className={`font-bold ${corBruto}`}>R$ {formatCurrency(bruto ?? liquido)}</span>
+        <span className="text-[10px] text-slate-400 font-normal">(base líquida)</span>
+      </span>
+    )
+  }
+  const b = Math.round((bruto ?? 0) * 100) / 100
+  return (
+    <span className="inline-flex flex-col items-end leading-tight">
+      <span className={`font-bold ${corBruto}`}>R$ {formatCurrency(b)}</span>
+      {Math.round(liquido * 100) / 100 !== b && (
+        <span className={`text-[10px] font-normal ${corLiquido}`}>
+          Líq: R$ {formatCurrency(liquido)}
+        </span>
+      )}
+    </span>
+  )
+}
+
 interface Props {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -119,6 +157,7 @@ interface Props {
   recebimentos?: ComissaoRecebimento[]
   receivedNetByPolicy?: Map<string, number>
   period?: DatePeriod
+  seguradoras?: Seguradora[]
 }
 
 const PAGE_SIZE = 10
@@ -139,9 +178,22 @@ export function RecebimentoDetailModal({
   recebimentos = [],
   receivedNetByPolicy = new Map(),
   period,
+  seguradoras = [],
 }: Props) {
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebounce(search, 300)
+
+  // Resolve a seguradora (por id ou nome) para aplicar o imposto % (bruto -> líquido)
+  const resolverSeguradora = useMemo(() => {
+    const byId = new Map<string, Seguradora>()
+    const byNome = new Map<string, Seguradora>()
+    for (const s of seguradoras) {
+      byId.set(s.id, s)
+      byNome.set((s.nome || '').trim().toUpperCase(), s)
+    }
+    return (id?: string | null, nome?: string | null): Seguradora | undefined =>
+      (id ? byId.get(id) : undefined) || (nome ? byNome.get(nome.trim().toUpperCase()) : undefined)
+  }, [seguradoras])
   const [page, setPage] = useState(1)
   const [isExporting, setIsExporting] = useState(false)
 
@@ -245,6 +297,9 @@ export function RecebimentoDetailModal({
         ? (receivedGrossByPolicy.get(policy.id) ?? (policy.comissao_recebida ? previsto : 0))
         : 0
       const saldoApolice = Math.max(0, Math.round((previsto - recAcumulado) * 100) / 100)
+      const segMov = resolverSeguradora(policy?.seguradora, seguradoraNome)
+      const saldoLiquido = aplicarImpostoSeguradora(saldoApolice, segMov)
+      const temImposto = getSeguradoraImpostoPct(segMov) > 0
 
       return {
         id: r.id,
@@ -262,10 +317,12 @@ export function RecebimentoDetailModal({
         deducoes,
         valorLiquido,
         saldoApolice,
+        saldoLiquido,
+        temImposto,
         observacao: r.observacao || '',
       }
     })
-  }, [type, recsInPeriod, allPolicies, receivedGrossByPolicy])
+  }, [type, recsInPeriod, allPolicies, receivedGrossByPolicy, resolverSeguradora])
 
   // Reconciliação e mapas para cálculo líquido nas propostas
   const reconciliacaoMap = useMemo(() => {
@@ -341,6 +398,7 @@ export function RecebimentoDetailModal({
         const apolice = p.policy_number || ''
         const clienteNome = p.expand?.client?.name || 'Cliente Não Informado'
         const seguradoraNome = p.expand?.seguradora?.nome || p.insurance_company || '-'
+        const seg = resolverSeguradora(p.seguradora, seguradoraNome)
         const ultimoRecebimento = lastReceiptDateByPolicy.get(p.id) || p.data_recebimento_comissao
 
         let statusText: 'Pendente' | 'Parcial' | 'Recebida' = 'Pendente'
@@ -383,6 +441,11 @@ export function RecebimentoDetailModal({
           previsto,
           rec,
           saldo,
+          previstoBruto: hasPrevisao ? previsto : undefined,
+          previstoLiquido: hasPrevisao ? aplicarImpostoSeguradora(previsto, seg) : previsto,
+          saldoBruto: hasPrevisao ? saldo : undefined,
+          saldoLiquido: hasPrevisao ? aplicarImpostoSeguradora(saldo, seg) : saldo,
+          baseLiquida: !hasPrevisao,
           statusText,
           isSettled,
           isPartial,
@@ -435,6 +498,7 @@ export function RecebimentoDetailModal({
           (prev as any).expand?.policy?.expand?.seguradora?.nome ||
           parentPol?.insurance_company ||
           '-'
+        const seg = resolverSeguradora(parentPol?.seguradora, seguradoraNome)
         const ultimoRecebimento = recRes?.ultimoRecebimento || undefined
 
         let statusText: 'Pendente' | 'Parcial' | 'Recebida' = 'Pendente'
@@ -457,6 +521,11 @@ export function RecebimentoDetailModal({
           previsto: pPrev,
           rec: pRec,
           saldo: pSaldo,
+          previstoBruto: pPrev,
+          previstoLiquido: aplicarImpostoSeguradora(pPrev, seg),
+          saldoBruto: pSaldo,
+          saldoLiquido: aplicarImpostoSeguradora(pSaldo, seg),
+          baseLiquida: false,
           statusText,
           isSettled,
           isPartial,
@@ -487,6 +556,7 @@ export function RecebimentoDetailModal({
     reconciliacaoMap,
     receivedNetByPolicy,
     lastReceiptDateByPolicy,
+    resolverSeguradora,
   ])
 
   // Totais do modo Movimentos
@@ -504,7 +574,13 @@ export function RecebimentoDetailModal({
       Math.round(propostasRows.reduce((sum, r) => sum + r.previsto, 0) * 100) / 100
     const totalRecebido = Math.round(propostasRows.reduce((sum, r) => sum + r.rec, 0) * 100) / 100
     const totalSaldo = Math.round(propostasRows.reduce((sum, r) => sum + r.saldo, 0) * 100) / 100
-    return { totalPrevisto, totalRecebido, totalSaldo }
+    const totalPrevistoLiquido =
+      Math.round(
+        propostasRows.reduce((sum, r) => sum + (r.previstoLiquido ?? r.previsto), 0) * 100,
+      ) / 100
+    const totalSaldoLiquido =
+      Math.round(propostasRows.reduce((sum, r) => sum + (r.saldoLiquido ?? r.saldo), 0) * 100) / 100
+    return { totalPrevisto, totalRecebido, totalSaldo, totalPrevistoLiquido, totalSaldoLiquido }
   }, [propostasRows])
 
   // Filtro de busca local com debounce
@@ -555,6 +631,10 @@ export function RecebimentoDetailModal({
       const subtotalPrevisto = Math.round(rows.reduce((sum, r) => sum + r.previsto, 0) * 100) / 100
       const subtotalRecebido = Math.round(rows.reduce((sum, r) => sum + r.rec, 0) * 100) / 100
       const subtotalSaldo = Math.round(rows.reduce((sum, r) => sum + r.saldo, 0) * 100) / 100
+      const subtotalPrevistoLiquido =
+        Math.round(rows.reduce((sum, r) => sum + (r.previstoLiquido ?? r.previsto), 0) * 100) / 100
+      const subtotalSaldoLiquido =
+        Math.round(rows.reduce((sum, r) => sum + (r.saldoLiquido ?? r.saldo), 0) * 100) / 100
 
       return {
         key,
@@ -563,6 +643,8 @@ export function RecebimentoDetailModal({
         subtotalPrevisto,
         subtotalRecebido,
         subtotalSaldo,
+        subtotalPrevistoLiquido,
+        subtotalSaldoLiquido,
         count: rows.length,
       }
     })
@@ -608,7 +690,14 @@ export function RecebimentoDetailModal({
       Math.round(filteredPropostas.reduce((sum, r) => sum + r.rec, 0) * 100) / 100
     const totalSaldo =
       Math.round(filteredPropostas.reduce((sum, r) => sum + r.saldo, 0) * 100) / 100
-    return { totalPrevisto, totalRecebido, totalSaldo }
+    const totalPrevistoLiquido =
+      Math.round(
+        filteredPropostas.reduce((sum, r) => sum + (r.previstoLiquido ?? r.previsto), 0) * 100,
+      ) / 100
+    const totalSaldoLiquido =
+      Math.round(filteredPropostas.reduce((sum, r) => sum + (r.saldoLiquido ?? r.saldo), 0) * 100) /
+      100
+    return { totalPrevisto, totalRecebido, totalSaldo, totalPrevistoLiquido, totalSaldoLiquido }
   }, [filteredPropostas])
 
   const handleExportPDF = async () => {
@@ -655,8 +744,9 @@ export function RecebimentoDetailModal({
             { header: 'Seguradora', dataKey: 'seguradoraNome', align: 'left' },
             { header: 'Produção', dataKey: 'producaoLabel', align: 'center' },
             { header: 'Data do Recebimento', dataKey: 'dataRecebimentoFmt', align: 'center' },
-            { header: 'Valor Recebido', dataKey: 'valorLiquidoFmt', align: 'right' },
-            { header: 'Saldo da Apólice', dataKey: 'saldoApoliceFmt', align: 'right' },
+            { header: 'Valor Recebido (Bruto)', dataKey: 'valorBrutoFmt', align: 'right' },
+            { header: 'Líquido Recebido', dataKey: 'valorLiquidoFmt', align: 'right' },
+            { header: 'Saldo da Apólice (Bruto)', dataKey: 'saldoApoliceFmt', align: 'right' },
           ],
           rows: filteredMovimentos.map((r) => {
             const prefixo = r.isEndorsement ? '[Endosso] ' : ''
@@ -670,6 +760,7 @@ export function RecebimentoDetailModal({
               seguradoraNome: r.seguradoraNome,
               producaoLabel: r.producaoLabel,
               dataRecebimentoFmt: formatDateDisplay(r.dataRecebimento),
+              valorBrutoFmt: `R$ ${formatCurrency(r.valorBruto)}`,
               valorLiquidoFmt: `R$ ${formatCurrency(r.valorLiquido)}`,
               saldoApoliceFmt: `R$ ${formatCurrency(r.saldoApolice)}`,
             }
@@ -680,6 +771,7 @@ export function RecebimentoDetailModal({
             seguradoraNome: '',
             producaoLabel: '',
             dataRecebimentoFmt: '',
+            valorBrutoFmt: `R$ ${formatCurrency(baseTotals.totalBruto)}`,
             valorLiquidoFmt: `R$ ${formatCurrency(baseTotals.totalLiquido)}`,
             saldoApoliceFmt: '-',
           },
@@ -706,6 +798,26 @@ export function RecebimentoDetailModal({
                 ? 'Total Acumulado a Receber'
                 : 'Saldo Total a Receber'
 
+        const toPdfRow = (r: (typeof filteredPropostas)[number]) => {
+          const prefixo = r.isEndorsement ? '[Endosso] ' : ''
+          const baseProposta =
+            r.apolice && r.apolice !== r.proposta ? `${r.proposta}\n(Ap: ${r.apolice})` : r.proposta
+          return {
+            propostaFormatada: `${prefixo}${baseProposta}`,
+            clienteNome: r.clienteNome,
+            seguradoraNome: r.seguradoraNome,
+            previstoBrutoFmt: r.baseLiquida
+              ? '—'
+              : `R$ ${formatCurrency(r.previstoBruto ?? r.previsto)}`,
+            previstoLiquidoFmt: `R$ ${formatCurrency(r.previstoLiquido ?? r.previsto)}`,
+            recFmt: `R$ ${formatCurrency(r.rec)}`,
+            saldoBrutoFmt: r.baseLiquida ? '—' : `R$ ${formatCurrency(r.saldoBruto ?? r.saldo)}`,
+            saldoLiquidoFmt: `R$ ${formatCurrency(r.saldoLiquido ?? r.saldo)}`,
+            ultimoRecFmt: r.ultimoRecebimento ? formatDateDisplay(r.ultimoRecebimento) : '-',
+            statusText: r.statusText,
+          }
+        }
+
         await exportFinancialListingPDF({
           title: meta.title,
           subtitle: meta.subtitle,
@@ -718,7 +830,7 @@ export function RecebimentoDetailModal({
           },
           summaryCards: [
             {
-              label: 'Previsto Total das Vendas',
+              label: 'Previsto Bruto das Vendas',
               value: `R$ ${formatCurrency(baseTotals.totalPrevisto)}`,
               variant: 'default',
             },
@@ -738,9 +850,11 @@ export function RecebimentoDetailModal({
             { header: 'Proposta', dataKey: 'propostaFormatada', align: 'left' },
             { header: 'Cliente', dataKey: 'clienteNome', align: 'left' },
             { header: 'Seguradora', dataKey: 'seguradoraNome', align: 'left' },
-            { header: 'Comissão Prevista', dataKey: 'previstoFmt', align: 'right' },
-            { header: 'Já Recebido', dataKey: 'recFmt', align: 'right' },
-            { header: 'Saldo a Receber', dataKey: 'saldoFmt', align: 'right' },
+            { header: 'Previsto Bruto', dataKey: 'previstoBrutoFmt', align: 'right' },
+            { header: 'Previsto Líquido', dataKey: 'previstoLiquidoFmt', align: 'right' },
+            { header: 'Já Recebido (Bruto)', dataKey: 'recFmt', align: 'right' },
+            { header: 'Saldo Bruto', dataKey: 'saldoBrutoFmt', align: 'right' },
+            { header: 'Saldo Líquido', dataKey: 'saldoLiquidoFmt', align: 'right' },
             { header: 'Último Recebimento', dataKey: 'ultimoRecFmt', align: 'center' },
             { header: 'Status', dataKey: 'statusText', align: 'center' },
           ],
@@ -748,64 +862,34 @@ export function RecebimentoDetailModal({
             ? groupedPropostas.flatMap((grp) => {
                 const headerRow: any = {
                   _isGroupHeader: true,
-                  _groupTitle: `COMPETÊNCIA: ${grp.label.toUpperCase()} (${grp.count} ${grp.count === 1 ? 'item' : 'itens'}) — Subtotal a Receber: R$ ${formatCurrency(grp.subtotalSaldo)}`,
+                  _groupTitle: `COMPETÊNCIA: ${grp.label.toUpperCase()} (${grp.count} ${grp.count === 1 ? 'item' : 'itens'}) — Subtotal a Receber: R$ ${formatCurrency(grp.subtotalSaldo)} (Líq: R$ ${formatCurrency(grp.subtotalSaldoLiquido ?? grp.subtotalSaldo)})`,
                 }
-                const dataRows = grp.rows.map((r) => {
-                  const prefixo = r.isEndorsement ? '[Endosso] ' : ''
-                  const baseProposta =
-                    r.apolice && r.apolice !== r.proposta
-                      ? `${r.proposta}\n(Ap: ${r.apolice})`
-                      : r.proposta
-                  return {
-                    propostaFormatada: `${prefixo}${baseProposta}`,
-                    clienteNome: r.clienteNome,
-                    seguradoraNome: r.seguradoraNome,
-                    previstoFmt: `R$ ${formatCurrency(r.previsto)}`,
-                    recFmt: `R$ ${formatCurrency(r.rec)}`,
-                    saldoFmt: `R$ ${formatCurrency(r.saldo)}`,
-                    ultimoRecFmt: r.ultimoRecebimento
-                      ? formatDateDisplay(r.ultimoRecebimento)
-                      : '-',
-                    statusText: r.statusText,
-                  }
-                })
+                const dataRows = grp.rows.map(toPdfRow)
                 const subtotalRow: any = {
                   _isGroupSubtotal: true,
                   propostaFormatada: `Subtotal ${grp.label}`,
                   clienteNome: '',
                   seguradoraNome: '',
-                  previstoFmt: `R$ ${formatCurrency(grp.subtotalPrevisto)}`,
+                  previstoBrutoFmt: `R$ ${formatCurrency(grp.subtotalPrevisto)}`,
+                  previstoLiquidoFmt: `R$ ${formatCurrency(grp.subtotalPrevistoLiquido ?? grp.subtotalPrevisto)}`,
                   recFmt: `R$ ${formatCurrency(grp.subtotalRecebido)}`,
-                  saldoFmt: `R$ ${formatCurrency(grp.subtotalSaldo)}`,
+                  saldoBrutoFmt: `R$ ${formatCurrency(grp.subtotalSaldo)}`,
+                  saldoLiquidoFmt: `R$ ${formatCurrency(grp.subtotalSaldoLiquido ?? grp.subtotalSaldo)}`,
                   ultimoRecFmt: '',
                   statusText: '',
                 }
                 return [headerRow, ...dataRows, subtotalRow]
               })
-            : filteredPropostas.map((r) => {
-                const prefixo = r.isEndorsement ? '[Endosso] ' : ''
-                const baseProposta =
-                  r.apolice && r.apolice !== r.proposta
-                    ? `${r.proposta}\n(Ap: ${r.apolice})`
-                    : r.proposta
-                return {
-                  propostaFormatada: `${prefixo}${baseProposta}`,
-                  clienteNome: r.clienteNome,
-                  seguradoraNome: r.seguradoraNome,
-                  previstoFmt: `R$ ${formatCurrency(r.previsto)}`,
-                  recFmt: `R$ ${formatCurrency(r.rec)}`,
-                  saldoFmt: `R$ ${formatCurrency(r.saldo)}`,
-                  ultimoRecFmt: r.ultimoRecebimento ? formatDateDisplay(r.ultimoRecebimento) : '-',
-                  statusText: r.statusText,
-                }
-              }),
+            : filteredPropostas.map(toPdfRow),
           totalRow: {
             propostaFormatada: `Total Consolidado (${filteredPropostas.length} propostas)`,
             clienteNome: '',
             seguradoraNome: '',
-            previstoFmt: `R$ ${formatCurrency(baseTotals.totalPrevisto)}`,
+            previstoBrutoFmt: `R$ ${formatCurrency(baseTotals.totalPrevisto)}`,
+            previstoLiquidoFmt: `R$ ${formatCurrency(baseTotals.totalPrevistoLiquido)}`,
             recFmt: `R$ ${formatCurrency(baseTotals.totalRecebido)}`,
-            saldoFmt: `R$ ${formatCurrency(baseTotals.totalSaldo)}`,
+            saldoBrutoFmt: `R$ ${formatCurrency(baseTotals.totalSaldo)}`,
+            saldoLiquidoFmt: `R$ ${formatCurrency(baseTotals.totalSaldoLiquido)}`,
             ultimoRecFmt: '',
             statusText: '',
           },
@@ -940,6 +1024,11 @@ export function RecebimentoDetailModal({
               >
                 R$ {formatCurrency(totalPropostas.totalSaldo)}
               </strong>
+              {totalPropostas.totalSaldoLiquido !== totalPropostas.totalSaldo && (
+                <span className="block text-[10px] font-semibold opacity-80">
+                  Líquido: R$ {formatCurrency(totalPropostas.totalSaldoLiquido)}
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -978,10 +1067,10 @@ export function RecebimentoDetailModal({
                   <th className="p-2.5">Produção</th>
                   <th className="p-2.5">Data do Recebimento</th>
                   <th className="p-2.5 text-right font-bold text-emerald-800 bg-emerald-100/60">
-                    Valor Recebido
+                    Valor Recebido (Bruto)
                   </th>
                   <th className="p-2.5 text-right font-bold text-amber-900 bg-amber-50/50">
-                    Saldo
+                    Saldo (Bruto)
                   </th>
                 </tr>
               </thead>
@@ -1023,11 +1112,25 @@ export function RecebimentoDetailModal({
                         {r.producaoLabel}
                       </td>
                       <td className="p-2.5 font-medium">{formatDateDisplay(r.dataRecebimento)}</td>
-                      <td className="p-2.5 text-right font-bold text-emerald-700 bg-emerald-50/50">
-                        R$ {formatCurrency(r.valorLiquido)}
+                      <td className="p-2.5 text-right bg-emerald-50/50">
+                        <ValorDuplo
+                          bruto={r.valorBruto}
+                          liquido={r.valorLiquido}
+                          corBruto="text-emerald-700"
+                          corLiquido="text-emerald-600/90"
+                        />
                       </td>
                       <td className="p-2.5 text-right font-semibold text-amber-800 bg-amber-50/30">
-                        R$ {formatCurrency(r.saldoApolice)}
+                        {r.temImposto ? (
+                          <ValorDuplo
+                            bruto={r.saldoApolice}
+                            liquido={r.saldoLiquido}
+                            corBruto="text-amber-800"
+                            corLiquido="text-amber-700/80"
+                          />
+                        ) : (
+                          `R$ ${formatCurrency(r.saldoApolice)}`
+                        )}
                       </td>
                     </tr>
                   ))
@@ -1039,7 +1142,12 @@ export function RecebimentoDetailModal({
                     Total Consolidado ({movimentosRows.length} lançamentos)
                   </td>
                   <td className="p-2.5 text-right text-emerald-800 bg-emerald-200/70 text-sm font-extrabold">
-                    R$ {formatCurrency(totalMovimentos.totalLiquido)}
+                    R$ {formatCurrency(totalMovimentos.totalBruto)}
+                    {totalMovimentos.totalLiquido !== totalMovimentos.totalBruto && (
+                      <span className="block text-[10px] font-semibold text-emerald-700/90">
+                        Líquido: R$ {formatCurrency(totalMovimentos.totalLiquido)}
+                      </span>
+                    )}
                   </td>
                   <td className="p-2.5 text-right text-slate-500">-</td>
                 </tr>
@@ -1055,10 +1163,10 @@ export function RecebimentoDetailModal({
                   <th className="p-2.5">Proposta</th>
                   <th className="p-2.5">Cliente</th>
                   <th className="p-2.5">Seguradora</th>
-                  <th className="p-2.5 text-right">Comissão Prevista</th>
-                  <th className="p-2.5 text-right text-emerald-800">Já Recebido</th>
+                  <th className="p-2.5 text-right">Comissão Prevista (Bruto)</th>
+                  <th className="p-2.5 text-right text-emerald-800">Já Recebido (Bruto)</th>
                   <th className="p-2.5 text-right font-bold text-indigo-900 bg-indigo-100/70">
-                    Saldo a Receber
+                    Saldo a Receber (Bruto)
                   </th>
                   <th className="p-2.5">Último Recebimento</th>
                   <th className="p-2.5 text-center">Status</th>
@@ -1108,9 +1216,15 @@ export function RecebimentoDetailModal({
                             }`}
                           >
                             <span className="text-[10px] block font-normal uppercase opacity-75">
-                              Subtotal
+                              Subtotal (Bruto)
                             </span>
                             R$ {formatCurrency(group.subtotalSaldo)}
+                            {group.subtotalSaldoLiquido != null &&
+                              group.subtotalSaldoLiquido !== group.subtotalSaldo && (
+                                <span className="block text-[10px] font-semibold opacity-80">
+                                  Líquido: R$ {formatCurrency(group.subtotalSaldoLiquido)}
+                                </span>
+                              )}
                           </td>
                           <td colSpan={2}></td>
                         </tr>
@@ -1142,14 +1256,31 @@ export function RecebimentoDetailModal({
                               {r.clienteNome}
                             </td>
                             <td className="p-2.5 text-slate-700">{r.seguradoraNome}</td>
-                            <td className="p-2.5 text-right font-medium text-slate-900">
-                              R$ {formatCurrency(r.previsto)}
+                            <td className="p-2.5 text-right">
+                              <ValorDuplo
+                                bruto={r.previstoBruto}
+                                liquido={r.previstoLiquido}
+                                baseLiquida={r.baseLiquida}
+                              />
                             </td>
                             <td className="p-2.5 text-right font-semibold text-emerald-700">
-                              R$ {formatCurrency(r.rec)}
+                              <span className="inline-flex flex-col items-end leading-tight">
+                                <span>R$ {formatCurrency(r.rec)}</span>
+                                {r.baseLiquida && (
+                                  <span className="text-[10px] text-slate-400 font-normal">
+                                    (base líquida)
+                                  </span>
+                                )}
+                              </span>
                             </td>
-                            <td className="p-2.5 text-right font-bold text-indigo-900 bg-indigo-50/40">
-                              R$ {formatCurrency(r.saldo)}
+                            <td className="p-2.5 text-right bg-indigo-50/40">
+                              <ValorDuplo
+                                bruto={r.saldoBruto}
+                                liquido={r.saldoLiquido}
+                                baseLiquida={r.baseLiquida}
+                                corBruto="text-indigo-900"
+                                corLiquido="text-indigo-700/80"
+                              />
                             </td>
                             <td className="p-2.5 text-slate-600">
                               {r.ultimoRecebimento ? formatDateDisplay(r.ultimoRecebimento) : '-'}
@@ -1176,13 +1307,21 @@ export function RecebimentoDetailModal({
                             Subtotal da Competência ({group.label}):
                           </td>
                           <td className="p-2 text-right">
-                            R$ {formatCurrency(group.subtotalPrevisto)}
+                            <ValorDuplo
+                              bruto={group.subtotalPrevisto}
+                              liquido={group.subtotalPrevistoLiquido ?? group.subtotalPrevisto}
+                            />
                           </td>
                           <td className="p-2 text-right text-emerald-800">
                             R$ {formatCurrency(group.subtotalRecebido)}
                           </td>
-                          <td className="p-2 text-right font-bold text-indigo-900 bg-indigo-100/50">
-                            R$ {formatCurrency(group.subtotalSaldo)}
+                          <td className="p-2 text-right font-bold bg-indigo-100/50">
+                            <ValorDuplo
+                              bruto={group.subtotalSaldo}
+                              liquido={group.subtotalSaldoLiquido ?? group.subtotalSaldo}
+                              corBruto="text-indigo-900"
+                              corLiquido="text-indigo-700/80"
+                            />
                           </td>
                           <td colSpan={2}></td>
                         </tr>
@@ -1197,13 +1336,21 @@ export function RecebimentoDetailModal({
                     Total Geral Acumulado ({propostasRows.length} propostas)
                   </td>
                   <td className="p-2.5 text-right">
-                    R$ {formatCurrency(totalPropostas.totalPrevisto)}
+                    <ValorDuplo
+                      bruto={totalPropostas.totalPrevisto}
+                      liquido={totalPropostas.totalPrevistoLiquido}
+                    />
                   </td>
                   <td className="p-2.5 text-right text-emerald-800">
                     R$ {formatCurrency(totalPropostas.totalRecebido)}
                   </td>
-                  <td className="p-2.5 text-right text-indigo-950 bg-indigo-200/90 text-sm font-extrabold">
-                    R$ {formatCurrency(totalPropostas.totalSaldo)}
+                  <td className="p-2.5 text-right bg-indigo-200/90 text-sm font-extrabold">
+                    <ValorDuplo
+                      bruto={totalPropostas.totalSaldo}
+                      liquido={totalPropostas.totalSaldoLiquido}
+                      corBruto="text-indigo-950"
+                      corLiquido="text-indigo-800/90"
+                    />
                   </td>
                   <td colSpan={2}></td>
                 </tr>
@@ -1219,10 +1366,10 @@ export function RecebimentoDetailModal({
                   <th className="p-2.5">Proposta</th>
                   <th className="p-2.5">Cliente</th>
                   <th className="p-2.5">Seguradora</th>
-                  <th className="p-2.5 text-right">Comissão Prevista</th>
-                  <th className="p-2.5 text-right text-emerald-800">Já Recebido</th>
+                  <th className="p-2.5 text-right">Comissão Prevista (Bruto)</th>
+                  <th className="p-2.5 text-right text-emerald-800">Já Recebido (Bruto)</th>
                   <th className="p-2.5 text-right font-bold text-amber-900 bg-amber-100/70">
-                    Saldo a Receber
+                    Saldo a Receber (Bruto)
                   </th>
                   <th className="p-2.5">Último Recebimento</th>
                   <th className="p-2.5 text-center">Status</th>
@@ -1262,14 +1409,31 @@ export function RecebimentoDetailModal({
                         {r.clienteNome}
                       </td>
                       <td className="p-2.5 text-slate-700">{r.seguradoraNome}</td>
-                      <td className="p-2.5 text-right font-medium text-slate-900">
-                        R$ {formatCurrency(r.previsto)}
+                      <td className="p-2.5 text-right">
+                        <ValorDuplo
+                          bruto={r.previstoBruto}
+                          liquido={r.previstoLiquido}
+                          baseLiquida={r.baseLiquida}
+                        />
                       </td>
                       <td className="p-2.5 text-right font-semibold text-emerald-700">
-                        R$ {formatCurrency(r.rec)}
+                        <span className="inline-flex flex-col items-end leading-tight">
+                          <span>R$ {formatCurrency(r.rec)}</span>
+                          {r.baseLiquida && (
+                            <span className="text-[10px] text-slate-400 font-normal">
+                              (base líquida)
+                            </span>
+                          )}
+                        </span>
                       </td>
-                      <td className="p-2.5 text-right font-bold text-amber-800 bg-amber-50/60">
-                        R$ {formatCurrency(r.saldo)}
+                      <td className="p-2.5 text-right bg-amber-50/60">
+                        <ValorDuplo
+                          bruto={r.saldoBruto}
+                          liquido={r.saldoLiquido}
+                          baseLiquida={r.baseLiquida}
+                          corBruto="text-amber-800"
+                          corLiquido="text-amber-700/80"
+                        />
                       </td>
                       <td className="p-2.5 text-slate-600">
                         {r.ultimoRecebimento ? formatDateDisplay(r.ultimoRecebimento) : '-'}
@@ -1297,13 +1461,21 @@ export function RecebimentoDetailModal({
                     Total Consolidado ({propostasRows.length} propostas)
                   </td>
                   <td className="p-2.5 text-right">
-                    R$ {formatCurrency(totalPropostas.totalPrevisto)}
+                    <ValorDuplo
+                      bruto={totalPropostas.totalPrevisto}
+                      liquido={totalPropostas.totalPrevistoLiquido}
+                    />
                   </td>
                   <td className="p-2.5 text-right text-emerald-800">
                     R$ {formatCurrency(totalPropostas.totalRecebido)}
                   </td>
-                  <td className="p-2.5 text-right text-amber-900 bg-amber-200/70 text-sm font-extrabold">
-                    R$ {formatCurrency(totalPropostas.totalSaldo)}
+                  <td className="p-2.5 text-right bg-amber-200/70 text-sm font-extrabold">
+                    <ValorDuplo
+                      bruto={totalPropostas.totalSaldo}
+                      liquido={totalPropostas.totalSaldoLiquido}
+                      corBruto="text-amber-900"
+                      corLiquido="text-amber-800/90"
+                    />
                   </td>
                   <td colSpan={2}></td>
                 </tr>
