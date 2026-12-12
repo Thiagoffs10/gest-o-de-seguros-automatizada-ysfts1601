@@ -85,7 +85,12 @@ import { matchDocument } from '@/lib/document-validators'
 import { todayLocalDate, formatDateDisplay } from '@/lib/utils'
 import { computePeriodFromFilters, isDateInPeriod, isCompetenciaInPeriod } from '@/lib/date-filter'
 import { gerarAnosSeletoresStr } from '@/lib/anos-selectores'
-import { aplicarImpostoSeguradora } from '@/lib/comissao-bruto-liquido'
+import {
+  aplicarImpostoSeguradora,
+  brutoLiquidoPrevisto,
+  getSeguradoraImpostoPct,
+  saldoBrutoLiquido,
+} from '@/lib/comissao-bruto-liquido'
 import {
   calcNetCommission,
   computePendenciasComissao60,
@@ -137,6 +142,25 @@ const fmtMoney = (v: number) =>
 
 const fmtPercent = (v: number) =>
   v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })
+
+/**
+ * Bruto "de cima" de uma previsão/parcela gravada em qualquer base:
+ * - previsões de modelo "Por saldo/esgotamento" gravam a base LÍQUIDA (commission − iss);
+ * - as demais gravam a base bruta.
+ * Deriva o bruto a partir da apólice (commission) quando a gravada parece líquida:
+ * gravada ≈ brutoDaApolice − issDaApolice. Nunca regrava dados — só exibição.
+ */
+function brutoExibidoDaPrevisao(
+  valorPrevistoGravado: number,
+  policy?: { commission?: number | string | null; iss?: number | string | null } | null,
+): number {
+  const gravado = Math.max(0, Math.round((Number(valorPrevistoGravado) || 0) * 100) / 100)
+  const brutoApolice = Math.round((Number(policy?.commission) || 0) * 100) / 100
+  const issApolice = Math.round((Number(policy?.iss) || 0) * 100) / 100
+  const brutoDerivado = Math.round((gravado + issApolice) * 100) / 100
+  if (brutoApolice > 0 && Math.abs(brutoDerivado - brutoApolice) <= 0.02) return brutoDerivado
+  return gravado
+}
 
 export default function Financial() {
   const { toast } = useToast()
@@ -2093,7 +2117,7 @@ export default function Financial() {
                         <th className="p-3">Seguradora</th>
                         <th className="p-3">Produto</th>
                         <th className="p-3">Competência</th>
-                        <th className="p-3 text-right">Previsto</th>
+                        <th className="p-3 text-right">Previsto (Bruto)</th>
                         <th className="p-3 text-right">Recebido</th>
                         <th className="p-3 text-right">Saldo</th>
                         <th className="p-3 text-center">Situação</th>
@@ -2140,6 +2164,25 @@ export default function Financial() {
                           const targetPolicy =
                             (prev as any).expand?.policy ||
                             allPolicies.find((p) => p.id === prev.policy)
+                          const segDaPrevisao =
+                            (prev as any).expand?.policy?.expand?.seguradora ||
+                            targetPolicy?.expand?.seguradora ||
+                            seguradoras.find(
+                              (s) =>
+                                s.id === targetPolicy?.seguradora ||
+                                s.nome === targetPolicy?.insurance_company,
+                            )
+                          const temImpostoNaSegDesta = getSeguradoraImpostoPct(segDaPrevisao) > 0
+                          const vPrevBrutoDesta = brutoExibidoDaPrevisao(vPrev, targetPolicy)
+                          const vPrevLiquido = aplicarImpostoSeguradora(vPrev, segDaPrevisao)
+                          const saldoBrutoDesta = Math.max(
+                            0,
+                            Math.round((vPrevBrutoDesta - recBrutoDesta) * 100) / 100,
+                          )
+                          const saldoLiquidoDesta = aplicarImpostoSeguradora(
+                            saldoBrutoDesta,
+                            segDaPrevisao,
+                          )
 
                           const clientName =
                             (prev as any).expand?.policy?.expand?.client?.name ||
@@ -2181,14 +2224,34 @@ export default function Financial() {
                               <td className="p-3 font-bold text-slate-800">
                                 {prev.competencia || `Parc. ${prev.parcela_numero}`}
                               </td>
-                              <td className="p-3 text-right font-medium text-slate-900">
-                                R$ {fmtMoney(vPrev)}
+                              <td className="p-3 text-right whitespace-nowrap">
+                                <span className="font-bold text-slate-900 block">
+                                  R$ {fmtMoney(vPrevBrutoDesta)}
+                                </span>
+                                {temImpostoNaSegDesta && vPrevLiquido > 0 && (
+                                  <span
+                                    className="text-[11px] text-blue-600 block"
+                                    title="Comissão prevista líquida (imposto da seguradora)"
+                                  >
+                                    Líq: R$ {fmtMoney(vPrevLiquido)}
+                                  </span>
+                                )}
                               </td>
                               <td className="p-3 text-right font-semibold text-emerald-700">
                                 R$ {fmtMoney(recBrutoDesta)}
                               </td>
-                              <td className="p-3 text-right font-bold text-amber-700">
-                                R$ {fmtMoney(saldoDesta)}
+                              <td className="p-3 text-right whitespace-nowrap">
+                                <span className="font-bold text-amber-700 block">
+                                  R$ {fmtMoney(saldoBrutoDesta)}
+                                </span>
+                                {temImpostoNaSegDesta && saldoLiquidoDesta > 0 && (
+                                  <span
+                                    className="text-[11px] text-blue-600 block"
+                                    title="Saldo líquido (imposto da seguradora)"
+                                  >
+                                    Líq: R$ {fmtMoney(saldoLiquidoDesta)}
+                                  </span>
+                                )}
                               </td>
                               <td className="p-3 text-center">
                                 <Badge
@@ -2281,7 +2344,7 @@ export default function Financial() {
                         <th className="p-3">Seguradora</th>
                         <th className="p-3 text-right">Valor Líquido Seguro</th>
                         <th className="p-3 text-right">Comissão (%)</th>
-                        <th className="p-3 text-right">Comissão Prevista</th>
+                        <th className="p-3 text-right">Comissão Prevista (Bruto)</th>
                         <th className="p-3 text-right">Já Recebido</th>
                         <th className="p-3 text-right">Saldo a Receber</th>
                         <th className="p-3 text-center">Status</th>
@@ -2320,13 +2383,24 @@ export default function Financial() {
                             Math.round((fallbackPrevisto - Number(p.iss || 0)) * 100) / 100,
                           )
 
-                          // 1. Previsto consolidado da apólice:
+                          // 1. Previsto consolidado da apólice (padrão bruto/líquido do diálogo):
+                          // BRUTO = maior entre a soma das previsões gravadas e a comissão bruta da
+                          // apólice (mesma base do diálogo Registrar Recebimento); LÍQUIDO derivado
+                          // na hora com o imposto_percentual da seguradora (helper único).
                           let previsto = 0
                           let saldo = 0
+                          const segDaApolice =
+                            p.expand?.seguradora ||
+                            seguradoras.find(
+                              (s) => s.id === p.seguradora || s.nome === p.insurance_company,
+                            )
 
                           if (policyPrevisoes.length > 0) {
                             for (const prev of policyPrevisoes) {
-                              const vPrev = Number(prev.valor_previsto) || 0
+                              const vPrev = brutoExibidoDaPrevisao(
+                                Number(prev.valor_previsto) || 0,
+                                p,
+                              )
                               previsto = Math.round((previsto + vPrev) * 100) / 100
 
                               // 2. Saldo: soma dos saldos reconciliados por previsão
@@ -2341,10 +2415,17 @@ export default function Financial() {
                                   )
                               saldo = Math.round((saldo + s) * 100) / 100
                             }
+                            // Previsões de modelo "Por saldo/esgotamento" gravam a base LÍQUIDA
+                            // (commission − iss); o bruto exibido nunca pode ficar abaixo disso.
+                            const brutoDaApolice = Number(p.commission) || fallbackPrevisto
+                            if (brutoDaApolice > previsto) previsto = brutoDaApolice
                           } else {
-                            previsto = fallbackPrevistoLiquido
+                            // Sem previsões cadastradas: mesma base bruta do diálogo
+                            previsto = fallbackPrevisto
                           }
-
+                          const previstoLiquido = brutoLiquidoPrevisto(previsto, segDaApolice)
+                          // Mostrar a linha líquida só quando a seguradora tem imposto configurado
+                          const temImpostoNaSeg = getSeguradoraImpostoPct(segDaApolice) > 0
                           // 3. Já Recebido: conta cada comissao_recebimento UMA única vez
                           const hasRawGross = receivedGrossByPolicy.has(p.id)
                           const rawRecBruto = receivedGrossByPolicy.get(p.id) || 0
@@ -2359,13 +2440,20 @@ export default function Financial() {
                           const recLiquidoTotal = hasRawNet
                             ? rawRecLiquido
                             : p.comissao_recebida
-                              ? previsto
+                              ? previstoLiquido.liquido
                               : 0
 
                           // Fallback do saldo para quando não há previsões cadastradas
                           if (policyPrevisoes.length === 0) {
                             saldo = Math.max(0, Math.round((previsto - recBrutoTotal) * 100) / 100)
                           }
+                          // Saldo na MESMA base bruta do diálogo (previsto bruto − recebido bruto),
+                          // com o líquido derivado pelo imposto da seguradora — fim da mistura de bases.
+                          const saldoBrutoLiquidoLinha = saldoBrutoLiquido(
+                            previsto,
+                            recBrutoTotal,
+                            segDaApolice,
+                          )
 
                           // 4. Status:
                           const quitada =
@@ -2460,8 +2548,18 @@ export default function Financial() {
                                 <td className="p-3 text-right font-medium text-slate-700 whitespace-nowrap">
                                   {taxaCadastrada > 0 ? `${fmtPercent(taxaCadastrada)}%` : '—'}
                                 </td>
-                                <td className="p-3 text-right font-bold text-slate-900 whitespace-nowrap">
-                                  R$ {fmtMoney(previsto)}
+                                <td className="p-3 text-right whitespace-nowrap">
+                                  <span className="font-bold text-slate-900 block">
+                                    R$ {fmtMoney(previsto)}
+                                  </span>
+                                  {temImpostoNaSeg && previstoLiquido.liquido > 0 && (
+                                    <span
+                                      className="text-[11px] text-blue-600 block"
+                                      title="Comissão prevista líquida (imposto da seguradora)"
+                                    >
+                                      Líq: R$ {fmtMoney(previstoLiquido.liquido)}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="p-3 text-right">
                                   <span className="font-semibold text-emerald-700 block">
@@ -2476,8 +2574,18 @@ export default function Financial() {
                                     </span>
                                   )}
                                 </td>
-                                <td className="p-3 text-right font-bold text-amber-700">
-                                  R$ {fmtMoney(saldo)}
+                                <td className="p-3 text-right whitespace-nowrap">
+                                  <span className="font-bold text-amber-700 block">
+                                    R$ {fmtMoney(saldoBrutoLiquidoLinha.bruto)}
+                                  </span>
+                                  {temImpostoNaSeg && saldoBrutoLiquidoLinha.liquido > 0 && (
+                                    <span
+                                      className="text-[11px] text-blue-600 block"
+                                      title="Saldo a receber líquido (imposto da seguradora)"
+                                    >
+                                      Líq: R$ {fmtMoney(saldoBrutoLiquidoLinha.liquido)}
+                                    </span>
+                                  )}
                                 </td>
                                 <td className="p-3 text-center">
                                   {quitada ? (
@@ -2675,7 +2783,9 @@ export default function Financial() {
                                                 <th className="p-2">Parcela / Origem</th>
                                                 <th className="p-2">Competência</th>
                                                 <th className="p-2">Data Prevista</th>
-                                                <th className="p-2 text-right">Valor Previsto</th>
+                                                <th className="p-2 text-right">
+                                                  Valor Previsto (Bruto)
+                                                </th>
                                                 <th className="p-2 text-right">Valor Recebido</th>
                                                 <th className="p-2 text-right">Saldo</th>
                                                 <th className="p-2 text-center">Status</th>
@@ -2722,14 +2832,46 @@ export default function Financial() {
                                                     <td className="p-2 text-slate-600">
                                                       {formatDateDisplay(prev.data_prevista) || '-'}
                                                     </td>
-                                                    <td className="p-2 text-right font-medium">
-                                                      R$ {fmtMoney(vPrev)}
+                                                    <td className="p-2 text-right whitespace-nowrap">
+                                                      <span className="font-medium block">
+                                                        R$ {fmtMoney(vPrev)}
+                                                      </span>
+                                                      {temImpostoNaSeg &&
+                                                        brutoLiquidoPrevisto(vPrev, segDaApolice)
+                                                          .liquido > 0 && (
+                                                          <span className="text-[10px] text-blue-600 block">
+                                                            Líq: R${' '}
+                                                            {fmtMoney(
+                                                              aplicarImpostoSeguradora(
+                                                                vPrev,
+                                                                segDaApolice,
+                                                              ),
+                                                            )}
+                                                          </span>
+                                                        )}
                                                     </td>
                                                     <td className="p-2 text-right font-semibold text-emerald-700">
                                                       R$ {fmtMoney(rBruto)}
                                                     </td>
-                                                    <td className="p-2 text-right font-bold text-amber-700">
-                                                      R$ {fmtMoney(sParc)}
+                                                    <td className="p-2 text-right whitespace-nowrap">
+                                                      <span className="font-bold text-amber-700 block">
+                                                        R$ {fmtMoney(sParc)}
+                                                      </span>
+                                                      {temImpostoNaSeg &&
+                                                        aplicarImpostoSeguradora(
+                                                          sParc,
+                                                          segDaApolice,
+                                                        ) > 0 && (
+                                                          <span className="text-[10px] text-blue-600 block">
+                                                            Líq: R${' '}
+                                                            {fmtMoney(
+                                                              aplicarImpostoSeguradora(
+                                                                sParc,
+                                                                segDaApolice,
+                                                              ),
+                                                            )}
+                                                          </span>
+                                                        )}
                                                     </td>
                                                     <td className="p-2 text-center">
                                                       <Badge
