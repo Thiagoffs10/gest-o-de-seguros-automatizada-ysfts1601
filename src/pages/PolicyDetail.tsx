@@ -389,7 +389,9 @@ export default function PolicyDetail() {
   ])
 
   // Saldo a receber consolidado: soma dos saldos do mapa (mín 0)
+  // Apólice cancelada: nada mais é "a receber" (mesma regra do Financeiro, que ignora canceladas no saldo)
   const saldoAReceber = useMemo(() => {
+    if (policy?.status === 'Cancelada') return 0
     if (previsoes.length > 0) {
       let totalSaldo = 0
       for (const res of reconciliacaoMap.values()) {
@@ -680,7 +682,11 @@ export default function PolicyDetail() {
               </span>
               <p className="text-2xl font-bold text-amber-700 mt-1">R$ {fmtMoney(saldoAReceber)}</p>
               <span className="text-[11px] text-amber-600">
-                {saldoAReceber === 0 ? 'Quitado integralmente' : 'Pendente de recebimento'}
+                {policy.status === 'Cancelada'
+                  ? 'Apólice cancelada'
+                  : saldoAReceber === 0
+                    ? 'Quitado integralmente'
+                    : 'Pendente de recebimento'}
               </span>
             </div>
           </div>
@@ -878,6 +884,21 @@ export default function PolicyDetail() {
                           </td>
                           <td className="p-2.5 text-right">
                             <div className="flex items-center justify-end gap-1">
+                              {can('policies', 'update') && !rec.is_estorno && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-rose-600 hover:text-rose-700 hover:bg-rose-50 h-7 px-2"
+                                  onClick={() => {
+                                    setEstornandoRecebimento(rec)
+                                    setIsEstornoOpen(true)
+                                  }}
+                                  title="Registrar estorno"
+                                  aria-label={`Registrar estorno do recebimento de ${formatDateDisplay(rec.data_recebimento)}`}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </Button>
+                              )}
                               {can('policies', 'update') && !rec.is_estorno && (
                                 <Button
                                   variant="ghost"
