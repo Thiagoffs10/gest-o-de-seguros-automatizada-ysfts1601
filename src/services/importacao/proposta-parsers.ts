@@ -343,18 +343,33 @@ export function detectarFormatoProposta(
     .replace(/fim\s+da\s+vig[êe]ncia\s+anterior[*\s|:]+[^\n|]*/gi, '')
     .replace(/n[ºo.]?\s+ap[oó]lice\s+anterior[*\s|:]+[^\n|]*/gi, '')
 
+  // Regra do usuário (renovação congênere): em documentos de RENOVAÇÃO, a linha
+  // "Seguradora" traz a seguradora ANTERIOR (congênere), nunca a emissora do PDF.
+  // Ex.: Porto Auto Sênior renovação congênere traz "**Tipo de Operação** Renovação Congênere
+  // **Seguradora** Allianz Seguros" e seria classificado como Allianz por isso.
+  // Em renovação, detectar formato APENAS por outras evidências (produto, rodapé, marca, SUSEP),
+  // removendo a linha "Seguradora" inteira da análise.
+  const isRenovacaoDocumento =
+    /(?:tipo\s+de\s+opera[çc][ãa]o|tipo\s+de\s+seguro)[*\s|:]+\s*renova[çc][ãa]o/i.test(
+      tSemSeguradoraAnterior,
+    ) || /renova[çc][ãa]o\s+cong[êe]nere/i.test(tSemSeguradoraAnterior)
+
+  const tParaFormato = isRenovacaoDocumento
+    ? tSemSeguradoraAnterior.replace(/seguradora[*\s|:]+[^\n|]*/gi, '')
+    : tSemSeguradoraAnterior
+
   // 1. ALLIANZ: Identificação estrita por identidade do emissor / cabeçalho / marca
   // Deve vir antes da Porto para evitar que renovações Allianz vindas da Porto casem com Porto.
   if (
     n.includes('allianz') ||
-    tSemSeguradoraAnterior.includes('allianz seguros') ||
-    tSemSeguradoraAnterior.includes('allianz seguros s.a.') ||
-    tSemSeguradoraAnterior.includes('allianz.com.br') ||
-    tSemSeguradoraAnterior.includes('allianz auto') ||
-    tSemSeguradoraAnterior.includes('allianz condomínio') ||
-    tSemSeguradoraAnterior.includes('allianz condominio') ||
-    tSemSeguradoraAnterior.includes('escolher a allianz') ||
-    /(?:^|[#\n\s|*])allianz(?:\s+seguros)?(?:[#\n\s|*]|$)/i.test(tSemSeguradoraAnterior)
+    tParaFormato.includes('allianz seguros') ||
+    tParaFormato.includes('allianz seguros s.a.') ||
+    tParaFormato.includes('allianz.com.br') ||
+    tParaFormato.includes('allianz auto') ||
+    tParaFormato.includes('allianz condomínio') ||
+    tParaFormato.includes('allianz condominio') ||
+    tParaFormato.includes('escolher a allianz') ||
+    /(?:^|[#\n\s|*])allianz(?:\s+seguros)?(?:[#\n\s|*]|$)/i.test(tParaFormato)
   ) {
     return 'ALLIANZ'
   }
@@ -363,15 +378,15 @@ export function detectarFormatoProposta(
   // Detecção por "HDI SEGUROS" / "Hdi Auto Perfil" / SUSEP 6572 / "hdi.com.br"
   if (
     n.includes('hdi') ||
-    tSemSeguradoraAnterior.includes('hdi seguros') ||
-    tSemSeguradoraAnterior.includes('hdi auto') ||
-    tSemSeguradoraAnterior.includes('hdi auto perfil') ||
-    tSemSeguradoraAnterior.includes('hdi seguros s.a.') ||
-    tSemSeguradoraAnterior.includes('hdi seguros s.a. - 6572') ||
-    (tSemSeguradoraAnterior.includes('6572') && tSemSeguradoraAnterior.includes('hdi')) ||
-    tSemSeguradoraAnterior.includes('www.hdi.com.br') ||
-    tSemSeguradoraAnterior.includes('pacote de servicos hdi') ||
-    /\bhdi\b/i.test(tSemSeguradoraAnterior)
+    tParaFormato.includes('hdi seguros') ||
+    tParaFormato.includes('hdi auto') ||
+    tParaFormato.includes('hdi auto perfil') ||
+    tParaFormato.includes('hdi seguros s.a.') ||
+    tParaFormato.includes('hdi seguros s.a. - 6572') ||
+    (tParaFormato.includes('6572') && tParaFormato.includes('hdi')) ||
+    tParaFormato.includes('www.hdi.com.br') ||
+    tParaFormato.includes('pacote de servicos hdi') ||
+    /\bhdi\b/i.test(tParaFormato)
   ) {
     return 'HDI'
   }
@@ -379,11 +394,11 @@ export function detectarFormatoProposta(
   // 3. Azul Seguros tem prioridade (mesmo quando emitida via Porto Seguro ou contendo menção a Porto)
   if (
     n.includes('azul') ||
-    tSemSeguradoraAnterior.includes('azul tradicional') ||
-    tSemSeguradoraAnterior.includes('azul seguros') ||
-    tSemSeguradoraAnterior.includes('proposta de seguro auto / azul') ||
-    tSemSeguradoraAnterior.includes('proposta de seguro auto\nazul tradicional') ||
-    (tSemSeguradoraAnterior.includes('azul') && tSemSeguradoraAnterior.includes('porto seguro'))
+    tParaFormato.includes('azul tradicional') ||
+    tParaFormato.includes('azul seguros') ||
+    tParaFormato.includes('proposta de seguro auto / azul') ||
+    tParaFormato.includes('proposta de seguro auto\nazul tradicional') ||
+    (tParaFormato.includes('azul') && tParaFormato.includes('porto seguro'))
   ) {
     return 'AZUL_SEGUROS'
   }
@@ -391,8 +406,8 @@ export function detectarFormatoProposta(
   // 4. Porto Seguro (utilizando texto sem seguradora anterior)
   if (
     n.includes('porto') ||
-    tSemSeguradoraAnterior.includes('porto seguro') ||
-    tSemSeguradoraAnterior.includes('porto seguro cia de seguros')
+    tParaFormato.includes('porto seguro') ||
+    tParaFormato.includes('porto seguro cia de seguros')
   ) {
     return 'PORTO_SEGURO'
   }
@@ -400,9 +415,9 @@ export function detectarFormatoProposta(
   // 5. Yelum / Liberty
   if (
     n.includes('yelum') ||
-    tSemSeguradoraAnterior.includes('yelum seguradora') ||
-    tSemSeguradoraAnterior.includes('yelum') ||
-    tSemSeguradoraAnterior.includes('liberty')
+    tParaFormato.includes('yelum seguradora') ||
+    tParaFormato.includes('yelum') ||
+    tParaFormato.includes('liberty')
   ) {
     return 'YELUM'
   }
@@ -410,8 +425,8 @@ export function detectarFormatoProposta(
   // 6. Mapfre
   if (
     n.includes('mapfre') ||
-    tSemSeguradoraAnterior.includes('mapfre seguros') ||
-    tSemSeguradoraAnterior.includes('mapfre')
+    tParaFormato.includes('mapfre seguros') ||
+    tParaFormato.includes('mapfre')
   ) {
     return 'MAPFRE'
   }
@@ -419,8 +434,8 @@ export function detectarFormatoProposta(
   // 7. Bradesco
   if (
     n.includes('bradesco') ||
-    tSemSeguradoraAnterior.includes('bradesco seguros') ||
-    tSemSeguradoraAnterior.includes('bradesco auto')
+    tParaFormato.includes('bradesco seguros') ||
+    tParaFormato.includes('bradesco auto')
   ) {
     return 'BRADESCO'
   }
