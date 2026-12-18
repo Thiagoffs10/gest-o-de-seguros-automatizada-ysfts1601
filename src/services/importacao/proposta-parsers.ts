@@ -4161,7 +4161,33 @@ export function extrairPropostaInlineAzul(text: string): {
                 tipoPessoa: 'PF',
               }
             }
+          } else if (!seguradoRes?.nome) {
+            // Porto "Auto Sênior" (renovação congênere): o grupo do segurado pode conter
+            // APENAS o nome, sem data/CPF na mesma linha — os rótulos seguintes vêm
+            // colados logo após o valor. Ex. real (proposta 6961346166):
+            // **Dados Gerais** **Segurado(a)** MARCELO FERNANDES COSTA **Sexo Profissão** Masculino
+            // Nesse caso (sem data no trecho), nome = todo o trecho de valores validado
+            // (parseSegmentosNegrito já o delimita antes do próximo grupo em negrito,
+            // portanto "Masculino" e os rótulos "Sexo"/"Profissão" NUNCA entram).
+            // Não tocar em dataNascimento/cpfCnpj — eles vêm de outras linhas.
+            const candidato = sanitizarTextoExtraido(trecho)
+            if (candidato.split(/\s+/).length >= 2 && isNomePessoaValido(candidato)) {
+              seguradoRes = { ...seguradoRes, nome: candidato }
+            }
           }
+        }
+      }
+
+      // 1b. FALLBACK DE ÂNCORA (somente se o nome do segurado seguir vazio):
+      // linha do questionário em que o nome vem num grupo próprio "Condutor":
+      // **Questionário de avaliação de risco¹** **Condutor** MARCELO FERNANDES COSTA
+      // (renovação congênere Porto Auto Sênior — mesmo nome no condutor).
+      // Match EXATO no rótulo "Condutor" para nunca interferir no grupo
+      // "Condutor Nascimento CPF" da Azul (que segue o fluxo com data acima).
+      if (!seguradoRes?.nome && rotuloLower === 'condutor') {
+        const candidatoCond = sanitizarTextoExtraido(seg.valores)
+        if (candidatoCond.split(/\s+/).length >= 2 && isNomePessoaValido(candidatoCond)) {
+          seguradoRes = { ...seguradoRes, nome: candidatoCond }
         }
       }
 
