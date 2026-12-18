@@ -802,14 +802,31 @@ export default function PolicyDetail() {
 
           {/* ITEM 4, 5 & 6: RECEBIMENTOS E ESTORNOS REGISTRADOS */}
           <div className="space-y-2 pt-1">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Recebimentos e Estornos
-              </h4>
-              {recebimentos.length > 0 && (
-                <span className="text-[11px] text-slate-500">
-                  {recebimentos.length} lançamento{recebimentos.length > 1 ? 's' : ''}
-                </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  Recebimentos e Estornos
+                </h4>
+                {recebimentos.length > 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    {recebimentos.length} lançamento{recebimentos.length > 1 ? 's' : ''}
+                  </span>
+                )}
+              </div>
+              {can('policies', 'update') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-xs text-rose-700 border-rose-200 hover:bg-rose-50 hover:text-rose-800"
+                  onClick={() => {
+                    setEstornandoRecebimento(null)
+                    setIsEstornoOpen(true)
+                  }}
+                  title="Registrar estorno direto na apólice, sem vínculo com um recebimento"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
+                  Registrar estorno
+                </Button>
               )}
             </div>
 
@@ -936,6 +953,41 @@ export default function PolicyDetail() {
                 </table>
               </div>
             )}
+
+            {recebimentos.length > 0 &&
+              (() => {
+                const resultadoLiquido =
+                  Math.round((totalRecebimentosNormais - totalEstornos) * 100) / 100
+                return (
+                  <div className="mt-2 p-3 bg-slate-50 border rounded-lg flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs">
+                    <span className="text-slate-600 font-semibold uppercase tracking-wide text-[11px]">
+                      Resultado líquido da apólice
+                    </span>
+                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
+                      <span className="text-emerald-700">
+                        Recebido <strong>R$ {fmtMoney(totalRecebimentosNormais)}</strong>
+                      </span>
+                      <span aria-hidden="true" className="text-slate-400">
+                        −
+                      </span>
+                      <span className="text-rose-700">
+                        Estornado <strong>R$ {fmtMoney(totalEstornos)}</strong>
+                      </span>
+                      <span aria-hidden="true" className="text-slate-400">
+                        =
+                      </span>
+                      <span className={resultadoLiquido < 0 ? 'text-rose-600' : 'text-emerald-700'}>
+                        Líquido{' '}
+                        <strong>
+                          {resultadoLiquido < 0
+                            ? `- R$ ${fmtMoney(Math.abs(resultadoLiquido))}`
+                            : `R$ ${fmtMoney(resultadoLiquido)}`}
+                        </strong>
+                      </span>
+                    </span>
+                  </div>
+                )
+              })()}
           </div>
         </CardContent>
       </Card>
@@ -1683,6 +1735,7 @@ export default function PolicyDetail() {
           if (!open) setEstornandoRecebimento(null)
         }}
         recebimento={estornandoRecebimento}
+        policyId={policy.id}
         onSuccess={() => {
           setTimeout(() => {
             loadData()

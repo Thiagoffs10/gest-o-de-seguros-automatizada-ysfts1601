@@ -23,15 +23,19 @@ routerAdd(
     }
 
     var recebimentoOriginalId = body.recebimento_original_id
+      ? String(body.recebimento_original_id)
+      : ''
+    var policyIdBody = body.policy_id ? String(body.policy_id) : ''
     var valorEstorno = Number(body.valor_estorno) || 0
     var dataEstorno = body.data_estorno
     var motivo = body.motivo ? String(body.motivo).trim() : ''
     var idempotencyKey = body.idempotency_key ? String(body.idempotency_key).trim() : ''
 
-    if (!recebimentoOriginalId) {
+    // Estorno DIRETO: sem recebimento original — exige a apólice (lançamento negativo avulso)
+    if (!recebimentoOriginalId && !policyIdBody) {
       return e.json(400, {
         success: false,
-        error: 'ID do recebimento original é obrigatório para estorno.',
+        error: 'Informe o recebimento original ou a apólice para o estorno direto.',
       })
     }
     if (valorEstorno <= 0 || isNaN(valorEstorno)) {
@@ -73,6 +77,89 @@ routerAdd(
             }
             return
           }
+        }
+
+        // Estorno DIRETO (policy_id, sem recebimento original): lançamento negativo avulso
+        // na apólice — contabiliza no Financeiro pela data e NÃO renova o alerta de +60 dias.
+        if (!recebimentoOriginalId) {
+          var policyIdDireto = policyIdBody
+          try {
+            txApp.findRecordById('policies', policyIdDireto)
+          } catch (_) {
+            throw new Error('Apólice não encontrada para o estorno direto.')
+          }
+
+          var recColDireto = txApp.findCollectionByNameOrId('comissao_recebimentos')
+          var estornoDireto = new Record(recColDireto)
+          estornoDireto.set('policy', policyIdDireto)
+          estornoDireto.set('data_recebimento', dataEstorno)
+          estornoDireto.set('valor_bruto', -Math.abs(valorEstorno))
+          estornoDireto.set('descontos_impostos', 0)
+          estornoDireto.set('valor_liquido', -Math.abs(valorEstorno))
+          estornoDireto.set('aliquota_imposto', 0)
+          estornoDireto.set('origem', 'Estorno')
+          // Competência inferida inline (MM_AAAA da data local, sem UTC shift) — JSVM não vê topo de arquivo
+          var compDireto = ''
+          var partesData = String(dataEstorno || '').split('-')
+          if (partesData.length >= 2) {
+            var mmDireto = parseInt(partesData[1], 10)
+            var aaDireto = parseInt(partesData[0], 10)
+            if (!isNaN(mmDireto) && !isNaN(aaDireto)) {
+              compDireto = (mmDireto < 10 ? '0' + mmDireto : '' + mmDireto) + '_' + aaDireto
+            }
+          }
+          estornoDireto.set('competencia', compDireto)
+          var userTagDireto = auth.getString('name') || auth.getString('email') || auth.id
+          estornoDireto.set(
+            'observacao',
+            '[Estorno direto na apólice]: ' + motivo + ' [Responsável: ' + userTagDireto + ']',
+          )
+          estornoDireto.set('is_estorno', true)
+          estornoDireto.set('motivo_estorno', motivo)
+          estornoDireto.set(
+            'idempotency_key',
+            idempotencyKey ||
+              'est_dir_' +
+                policyIdDireto +
+                '_' +
+                Date.now() +
+                '_' +
+                Math.random().toString(36).substring(2, 7),
+          )
+          txApp.save(estornoDireto)
+
+          // Recalcular comissao_recebida da apólice (a soma já cobre o negativo)
+          try {
+            var polDireto = txApp.findRecordById('policies', policyIdDireto)
+            var commTotalDireto = polDireto.getFloat('commission') || 0
+            var allRecsDireto = txApp.findRecordsByFilter(
+              'comissao_recebimentos',
+              'policy = {:pId}',
+              '-created',
+              500,
+              0,
+              { pId: policyIdDireto },
+            )
+            var totalRecDireto = 0
+            for (var dIdx = 0; dIdx < allRecsDireto.length; dIdx++) {
+              totalRecDireto += allRecsDireto[dIdx].getFloat('valor_bruto')
+            }
+            polDireto.set(
+              'comissao_recebida',
+              commTotalDireto > 0 && totalRecDireto >= commTotalDireto - 0.009,
+            )
+            txApp.save(polDireto)
+          } catch (_) {}
+
+          result = {
+            success: true,
+            id: estornoDireto.id,
+            policy: policyIdDireto,
+            recebimento_original: '',
+            valor_estorno: valorEstorno,
+            saldo_restante: 0,
+          }
+          return
         }
 
         // Buscar recebimento original dentro da transação
