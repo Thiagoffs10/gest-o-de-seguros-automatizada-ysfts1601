@@ -1319,7 +1319,9 @@ function extrairVeiculo(text: string): PropostaVeiculoExtraido {
       lower.includes('foto') ||
       lower.includes('fotografia') ||
       lower.includes('camera') ||
-      lower.includes('câmera')
+      lower.includes('câmera') ||
+      // Resíduo da linha de contato da Porto ("Celular: (81) 99668-0086 DIGITAL SEGURADO")
+      /digital\s+segurado/.test(lower)
     ) {
       return false
     }
@@ -1363,7 +1365,10 @@ function extrairVeiculo(text: string): PropostaVeiculoExtraido {
     const clean = sanitizarTextoExtraido(azulCodigoMatch[1])
       .replace(/^\d{3,5}\s*-\s*-?\s*/, '')
       .trim()
-    if (isModeloValido(clean)) {
+    // Nunca aceitar candidato começando com dígito: o padrão "\d{3,5}\s*-\s*-?\s*"
+    // casa com o FINAL de telefones (ex "Celular: (81) 99668-0086 DIGITAL SEGURADO"
+    // → "99668-" lido como código, sobrando "0086 DIGITAL SEGURADO").
+    if (isModeloValido(clean) && !/^\d/.test(clean)) {
       marcaModelo = clean
     }
   }
@@ -2848,8 +2853,21 @@ function extrairSegurado(
         }
       }
       if (!estado) {
-        const ufMatch = /(?:uf|estado)[*\s|:/]+([A-Z]{2})\b/i.exec(textoUtilCliente)
-        if (ufMatch) estado = ufMatch[1].trim().toUpperCase()
+        // O rótulo "UF" pode vir seguido do COMPLEMENTO do endereço, não da sigla:
+        // "**Complemento CEP Bairro Cidade UF** ap 1002 51020-221 Boa Viagem Recife PE"
+        // ("ap" = apartamento). A sigla logo após "UF**" que é seguida de um CEP
+        // dentro de poucos caracteres é o complemento — descartar. A UF real vem
+        // mais adiante, junto da cidade. Percorrer todas as ocorrências.
+        const ufRegex = /(?:uf|estado)[*\s|:/]+([A-Z]{2})\b/gi
+        let ufCand: RegExpExecArray | null
+        while ((ufCand = ufRegex.exec(textoUtilCliente)) !== null) {
+          const sigla = ufCand[1].trim().toUpperCase()
+          if (!BRAZILIAN_STATES.includes(sigla)) continue
+          const posDepois = ufCand.index + ufCand[0].length
+          const depois = textoUtilCliente.substring(posDepois, posDepois + 30)
+          if (/\b\d{5}-?\d{3}\b/.test(depois)) continue
+          estado = sigla
+        }
       }
     }
   }
@@ -4196,10 +4214,19 @@ export function extrairPropostaInlineAzul(text: string): {
       // Ex 2: **Endereço residencial Complemento CEP Bairro Cidade UF** Av Norte Miguel Arraes de Alencar, AP207BL4 52051-000 Tamarineira Recife PE 3533 **E-mail Telefone Tipo de envio Enviar correspondência para** NATHANFIGUEIREDO04@GMAIL.CO Celular: (81) 99706-6092 DIGITAL SEGURADO M
       if (
         rotuloLower.includes('endereço residencial') ||
-        rotuloLower.includes('endereco residencial')
+        rotuloLower.includes('endereco residencial') ||
+        // Porto "Auto Sênior" (renovação congênere): o grupo do endereço pode vir SEM
+        // o rótulo "Endereço residencial". Ex real (proposta 6961346166):
+        // **Complemento CEP Bairro Cidade UF** ap 1002 51020-221 Boa Viagem Recife PE **Telefone ...**
+        (rotuloLower.includes('cep') && rotuloLower.includes('uf'))
       ) {
         const trechoEnd = seg.valores.trim()
         if (trechoEnd) {
+          // Em grupos sem "Endereço residencial", o trecho ANTES do CEP pode ser só o
+          // COMPLEMENTO (ex "ap 1002" = apartamento) — nunca tratar como rua/número.
+          const isGrupoEnderecoCompleto =
+            rotuloLower.includes('endereço residencial') ||
+            rotuloLower.includes('endereco residencial')
           // 1. CEP: regex /\b(\d{5}-\d{3})\b/ ou /\b(\d{5}-?\d{3})\b/ (suporta colado ao número tipo 55-58037-335)
           const cepMatch = /\b(\d{5}-\d{3})\b/.exec(trechoEnd) || /(\d{5}-?\d{3})/.exec(trechoEnd)
           if (cepMatch) {
@@ -4221,7 +4248,9 @@ export function extrairPropostaInlineAzul(text: string): {
             // manter rua intacta ("Av Norte Miguel Arraes de Alencar, AP207BL4")
             const temComplementoColado = /\b(?:AP|BL|APTO|BLOCO|CASA|LOTE|QD)\d+/i.test(textoAntes)
 
-            if (!temComplementoColado) {
+            // Grupo só de complemento ("Complemento CEP Bairro Cidade UF" sem
+            // "Endereço residencial"): rua/número vêm de outros pontos do documento.
+            if (isGrupoEnderecoCompleto && !temComplementoColado) {
               // Se o texto antes do CEP contém vírgula seguida de número simples: "Rua Tal, 55"
               // Se tiver letras complexas como AP207BL4 ou for especificação inline, mantém tudo em rua
               const numVirgulaSimplesMatch = /,\s*(\d{1,5}[A-Za-z]?)$/.exec(textoAntes)
@@ -4249,7 +4278,9 @@ export function extrairPropostaInlineAzul(text: string): {
             // 5. Cidade nunca termina em número, nunca é sigla de UF, nunca contém sigla de UF no final.
             const tokensApos = textoApos.split(/\s+/).filter(Boolean)
 
-            // Localizar token canônico de UF no trecho após o CEP
+            // Localizar token canônico de UF no trecho após o CEP.
+            // Usar a ÚLTIMA sigla válida do trecho (a UF vem ao final, depois da
+            // cidade — siglas anteriores podem ser de logradouro/complemento).
             let idxUf = -1
             let estado = ''
             for (let i = 0; i < tokensApos.length; i++) {
@@ -4257,7 +4288,6 @@ export function extrairPropostaInlineAzul(text: string): {
               if (/^[A-Z]{2}$/.test(tokU) && BRAZILIAN_STATES.includes(tokU)) {
                 estado = tokU
                 idxUf = i
-                break
               }
             }
 
@@ -4433,6 +4463,32 @@ export function extrairPropostaInlineAzul(text: string): {
             marcaModelo: marcaModelo || undefined,
             anoFabricacao: anoFab || undefined,
             anoModelo: anoMod || undefined,
+          }
+        }
+      }
+
+      // Porto "Auto Sênior" (linha inline): o grupo do veículo pode vir SEM
+      // placa/chassi no rótulo. Ex real (proposta 6961346166):
+      // **Veículo Ano Fabricação / Modelo** 15864 - - RENEGADE LONGITUDE 1.3 T270 4X2 FLEX 2022 / 2023 **Blindado Kit Gás ...**
+      // Regra: pular o código numérico inicial e os hífens "- -" e capturar o
+      // texto até o padrão "AAAA / AAAA". Candidato começando com dígito é
+      // resíduo de telefone (ex "0086 DIGITAL SEGURADO") — nunca é modelo.
+      if (
+        !veiculoRes?.marcaModelo &&
+        rotuloLower.includes('veículo') &&
+        rotuloLower.includes('ano fabricação')
+      ) {
+        const modSeniorM =
+          /(?:^|\s)\d{1,5}\s*-\s*-?\s*([A-Za-z][A-Za-z0-9\s.\-/+]*?)\s*(?=\b(?:19|20)\d{2}\s*\/\s*(?:19|20)\d{2}\b|$)/.exec(
+            seg.valores,
+          )
+        if (modSeniorM) {
+          const candModSenior = modSeniorM[1].trim()
+          if (candModSenior.length >= 3 && !isTextoCabecalhoOuInvalido(candModSenior)) {
+            veiculoRes = {
+              ...veiculoRes,
+              marcaModelo: candModSenior,
+            }
           }
         }
       }
