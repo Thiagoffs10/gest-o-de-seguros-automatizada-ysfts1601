@@ -2,8 +2,9 @@
 // Roda pelo usuário (Admin/Gerente) ou pela rotina:
 // 1. Localiza campanhas ativas (ou uma específica via campaign_id)
 // 2. Monta o LOTE DO DIA respeitando os tetos (100 e-mails/dia e 3.000/mês) — nunca a base inteira
-// 3. Prioriza VENDAS: oferece um produto que o cliente NÃO possui
-//    (tem Auto → Residencial; tem Auto+Residencial → Vida). Educativo só como exceção.
+//   3. Prioriza VENDAS: oferece UM destes 4 produtos que o cliente NÃO possui,
+//      nesta ordem: SAÚDE → CONSÓRCIO → EQUIPAMENTOS (celular) → RESIDENCIAL.
+//      Educativo só como exceção (cliente que já tem os 4).
 // 4. Redige com o agente nativo "redator-campanhas" e grava na fila JÁ COMO APROVADO
 // 5. DISPARA sozinho via Resend — nada fica parado em AGUARDANDO_APROVACAO.
 //    Excedente vai para ESGOTAMENTO_ESPERA (vai primeiro amanhã).
@@ -138,6 +139,9 @@ routerAdd(
         var hasAuto = false
         var hasResidencial = false
         var hasVida = false
+        var hasSaude = false
+        var hasConsortio = false
+        var hasEquipamentos = false
         var upcomingRenewals = []
 
         for (var apIdx = 0; apIdx < clientPolicies.length; apIdx++) {
@@ -166,6 +170,26 @@ routerAdd(
           )
             hasResidencial = true
           if (isAtiva && ramo.indexOf('vida') !== -1) hasVida = true
+          if (
+            isAtiva &&
+            (ramo.indexOf('saúde') !== -1 ||
+              ramo.indexOf('saude') !== -1 ||
+              ramo.indexOf('médic') !== -1 ||
+              ramo.indexOf('medic') !== -1 ||
+              ramo.indexOf('odonto') !== -1)
+          )
+            hasSaude = true
+          if (isAtiva && (ramo.indexOf('consórcio') !== -1 || ramo.indexOf('consorcio') !== -1))
+            hasConsortio = true
+          if (
+            isAtiva &&
+            (ramo.indexOf('celular') !== -1 ||
+              ramo.indexOf('equipament') !== -1 ||
+              ramo.indexOf('portátil') !== -1 ||
+              ramo.indexOf('portatil') !== -1 ||
+              ramo.indexOf('notebook') !== -1)
+          )
+            hasEquipamentos = true
 
           if (p.getBool('nao_renovavel')) continue
 
@@ -251,10 +275,14 @@ routerAdd(
           }
         }
 
-        // ---- FOCO EM VENDAS: produto que o cliente NÃO possui ----
+        // ---- FOCO EM VENDAS: produto que o cliente NÃO possui (prioridade fixa) ----
+        // Consórcio e Equipamentos são ramos não renováveis (end_date pode ser null):
+        // basta a apólice ATIVA existir para contar como "contratado".
         var produtoFaltante = ''
-        if (!hasResidencial) produtoFaltante = 'Residencial'
-        else if (!hasVida) produtoFaltante = 'Vida'
+        if (!hasSaude) produtoFaltante = 'Saúde'
+        else if (!hasConsortio) produtoFaltante = 'Consórcio'
+        else if (!hasEquipamentos) produtoFaltante = 'Equipamentos'
+        else if (!hasResidencial) produtoFaltante = 'Residencial'
 
         var nextPasso = null
         var sentPassos = []
@@ -295,6 +323,9 @@ routerAdd(
           possui_auto: hasAuto,
           possui_residencial: hasResidencial,
           possui_vida: hasVida,
+          possui_saude: hasSaude,
+          possui_consortio: hasConsortio,
+          possui_equipamentos: hasEquipamentos,
           total_apolices: clientPolicies.length,
           renovacoes_proximas: upcomingRenewals.length,
           produto_ofertado: tipoMsg === 'oferta' ? produtoFaltante : '',
@@ -349,6 +380,15 @@ routerAdd(
             '- Possui seguro de vida: ' +
             (it.snapshot.possui_vida ? 'Sim' : 'Não') +
             '\n' +
+            '- Possui seguro saúde: ' +
+            (it.snapshot.possui_saude ? 'Sim' : 'Não') +
+            '\n' +
+            '- Possui consórcio: ' +
+            (it.snapshot.possui_consortio ? 'Sim' : 'Não') +
+            '\n' +
+            '- Possui seguro de celular/equipamentos: ' +
+            (it.snapshot.possui_equipamentos ? 'Sim' : 'Não') +
+            '\n' +
             '- Tipo de mensagem: ' +
             tipoDesc +
             '\n' +
@@ -390,31 +430,58 @@ routerAdd(
       }
 
       if (!finalSubject || !finalBody) {
-        if (it.tipoMsg === 'oferta' && it.produtoFaltante === 'Vida') {
-          finalSubject =
-            it.clientFirstName + ', proteja quem você ama com Seguro de Vida e 10% de desconto'
-          finalBody =
-            'Olá, ' +
-            it.clientFirstName +
-            '!\n\n' +
-            'Você já confia na CRED10MIX com a proteção do seu patrimônio. Que tal estender essa proteção para quem você ama?\n\n' +
-            'O Seguro de Vida CRED10MIX garante amparo financeiro para a sua família em qualquer imprevisto, com coberturas de morte natural e acidental, assistências 24h e opção de assistência funeral.\n\n' +
-            'Como você já é nosso cliente, você garante a contratação agora com 10% de desconto especial exclusivo!\n\n' +
-            'Para solicitar a sua cotação rápida, chame diretamente no WhatsApp 81 98865-3534 com Thiago.\n\n' +
-            'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)'
-        } else if (it.tipoMsg === 'oferta') {
-          finalSubject =
-            it.clientFirstName +
-            ', garanta a proteção da sua residência com 10% de desconto exclusivo'
-          finalBody =
-            'Olá, ' +
-            it.clientFirstName +
-            '!\n\n' +
-            'Sabemos o quanto você preza pela tranquilidade e segurança do seu seguro de automóvel com a CRED10MIX.\n\n' +
-            'Que tal estender essa tranquilidade para a proteção da sua casa? O Seguro Residencial CRED10MIX protege o seu lar com coberturas completas contra incêndio, roubo/furto e assistências 24h emergenciais (chaveiro, eletricista, encanador e conserto de eletrodomésticos).\n\n' +
-            'Como você já é nosso cliente parceiro de seguro auto, você pode garantir a contratação agora com 10% de desconto especial exclusivo!\n\n' +
-            'Para aproveitar a condição e solicitar a sua cotação rápida, chame diretamente no WhatsApp 81 98865-3534 com Thiago.\n\n' +
-            'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)'
+        // Modelos prontos de VENDA direta (oferta + benefício + chamada para contato)
+        // para os 4 produtos-alvo do cross-sell.
+        var ofertasModelo = {
+          Saúde: {
+            assunto:
+              '{{primeiro_nome}}, cuide da sua saúde sem peso no bolso — Seguro Saúde com 10% de desconto',
+            corpo:
+              'Olá, {{primeiro_nome}}!\n\n' +
+              'Que tal garantir consultas, exames, internações e uma ampla rede credenciada sem surpresas no orçamento? O Seguro Saúde CRED10MIX foi pensado para você e a sua família.\n\n' +
+              '✔ Cobertura para consultas e exames\n✔ Internação hospitalar e emergências\n✔ Rede credenciada ampla (hospitais e laboratórios)\n✔ Planos que cabem no seu bolso\n\n' +
+              'Como você já é nosso cliente, você garante a contratação agora com 10% de desconto especial exclusivo!\n\n' +
+              'Para receber a sua cotação rápida, chame AGORA no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)',
+          },
+          Consórcio: {
+            assunto:
+              '{{primeiro_nome}}, compre seu carro, moto ou imóvel planejado — Consórcio com condição especial',
+            corpo:
+              'Olá, {{primeiro_nome}}!\n\n' +
+              'Quer realizar o sonho do carro novo, da moto ou da casa própria sem pagar juros abusivos? O Consórcio CRED10MIX é o caminho mais inteligente.\n\n' +
+              '✔ Sem juros — só a taxa de administração\n✔ Parcelas planejadas que cabem no seu orçamento\n✔ Contemplação por sorteio ou lance\n✔ Liberdade para escolher veículo ou imóvel\n\n' +
+              'Como você já é nosso cliente, você garante a contratação agora com 10% de desconto especial exclusivo na taxa!\n\n' +
+              'Para simular o seu consórcio, chame AGORA no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)',
+          },
+          Equipamentos: {
+            assunto:
+              '{{primeiro_nome}}, proteja seu celular e seus equipamentos — 10% de desconto exclusivo',
+            corpo:
+              'Olá, {{primeiro_nome}}!\n\n' +
+              'Seu celular é indispensável no dia a dia — e é justamente o que mais sofre com roubo, furto e quebras acidentais. O Seguro de Equipamentos Portáteis CRED10MIX protege exatamente isso.\n\n' +
+              '✔ Roubo e furto qualificado\n✔ Quebra acidental (tela e queda)\n✔ Assistência técnica especializada\n✔ Contratação rápida, sem burocracia\n\n' +
+              'Como você já é nosso cliente, você garante a contratação agora com 10% de desconto especial exclusivo!\n\n' +
+              'Para garantir a proteção do seu aparelho, chame AGORA no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)',
+          },
+          Residencial: {
+            assunto:
+              '{{primeiro_nome}}, garanta a proteção da sua casa com 10% de desconto exclusivo',
+            corpo:
+              'Olá, {{primeiro_nome}}!\n\n' +
+              'Que tal proteger o seu lar com um custo mínimo por dia? O Seguro Residencial CRED10MIX cobre o que mais importa para você e a sua família.\n\n' +
+              '✔ Cobertura contra incêndio, roubo e furto\n✔ Assistências 24h: chaveiro, eletricista, encanador\n✔ Conserto de eletrodomésticos\n✔ Tranquilidade para toda a família\n\n' +
+              'Como você já é nosso cliente, você pode garantir a contratação agora com 10% de desconto especial exclusivo!\n\n' +
+              'Para aproveitar a condição e solicitar a sua cotação rápida, chame AGORA no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)',
+          },
+        }
+        var ofertaModelo = ofertasModelo[it.produtoFaltante]
+        if (it.tipoMsg === 'oferta' && ofertaModelo) {
+          finalSubject = ofertaModelo.assunto.split('{{primeiro_nome}}').join(it.clientFirstName)
+          finalBody = ofertaModelo.corpo.split('{{primeiro_nome}}').join(it.clientFirstName)
         } else {
           finalSubject = it.clientFirstName + ': ' + it.tema
           finalBody =
