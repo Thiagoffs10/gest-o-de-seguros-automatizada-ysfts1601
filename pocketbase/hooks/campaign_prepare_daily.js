@@ -1,10 +1,13 @@
-// Endpoint que prepara a fila diária de campanhas
-// Roda pelo usuário ou via rotina:
-// 1. Localiza campanhas ativas
-// 2. Filtra público-alvo (Mono Auto, Renovações Próximas, Endossos Recentes, etc.)
-// 3. Respeita regra de não repetição e intervalo de frequência (pula contato recente)
-// 4. Invoca o agente nativo Skip Cloud "redator-campanhas" para personalizar cada e-mail com os dados reais
-// 5. Salva na coleção "campaign_queue" com status "AGUARDANDO_APROVACAO"
+// Endpoint manual de campanhas — MODO AUTOMÁTICO (mesmo fluxo do cron diário)
+// Roda pelo usuário (Admin/Gerente) ou pela rotina:
+// 1. Localiza campanhas ativas (ou uma específica via campaign_id)
+// 2. Monta o LOTE DO DIA respeitando os tetos (100 e-mails/dia e 3.000/mês) — nunca a base inteira
+// 3. Prioriza VENDAS: oferece um produto que o cliente NÃO possui
+//    (tem Auto → Residencial; tem Auto+Residencial → Vida). Educativo só como exceção.
+// 4. Redige com o agente nativo "redator-campanhas" e grava na fila JÁ COMO APROVADO
+// 5. DISPARA sozinho via Resend — nada fica parado em AGUARDANDO_APROVACAO.
+//    Excedente vai para ESGOTAMENTO_ESPERA (vai primeiro amanhã).
+// Preservado: anti-repetição cliente×campanha (fila + logs + frequencia_dias).
 
 routerAdd(
   'POST',
@@ -38,6 +41,50 @@ routerAdd(
         success: true,
         message: 'Nenhuma campanha ativa encontrada para processamento.',
         prepared_count: 0,
+        sent_count: 0,
+        skipped_count: 0,
+      })
+    }
+
+    var nowDate = new Date()
+    var nowDateStr = nowDate.toISOString().split('T')[0]
+    var currentYearMonth = nowDateStr.substring(0, 7)
+
+    // ---- Tetos ----
+    var DAILY_CAP = 100
+    var MONTHLY_CAP = 3000
+
+    var dailySentCount = 0
+    try {
+      dailySentCount = $app.findRecordsByFilter(
+        'campaign_send_logs',
+        "data_envio >= '" + nowDateStr + "' && status_envio = 'ENVIADO'",
+        'created',
+        500,
+        0,
+      ).length
+    } catch (_) {}
+
+    var monthlySentCount = 0
+    try {
+      monthlySentCount = $app.findRecordsByFilter(
+        'campaign_send_logs',
+        "data_envio >= '" + currentYearMonth + "-01' && status_envio = 'ENVIADO'",
+        'created',
+        3500,
+        0,
+      ).length
+    } catch (_) {}
+
+    var dailyRemaining = Math.max(0, DAILY_CAP - dailySentCount)
+    var monthlyRemaining = Math.max(0, MONTHLY_CAP - monthlySentCount)
+    var lotSize = Math.min(dailyRemaining, monthlyRemaining)
+    if (lotSize <= 0) {
+      return e.json(200, {
+        success: true,
+        message: 'Teto de envios atingido (100/dia ou 3.000/mês). Fila segue para amanhã.',
+        prepared_count: 0,
+        sent_count: 0,
         skipped_count: 0,
       })
     }
@@ -50,35 +97,35 @@ routerAdd(
     } catch (_) {}
 
     var queueCol = $app.findCollectionByNameOrId('campaign_queue')
-    var nowDate = new Date()
-    var nowDateStr = nowDate.toISOString().split('T')[0]
 
-    var preparedCount = 0
+    // ---- Montar o LOTE DO DIA (para no teto — não redige a base inteira) ----
+    var lot = []
     var skippedCount = 0
 
-    for (var cIdx = 0; cIdx < campaigns.length; cIdx++) {
+    outer: for (var cIdx = 0; cIdx < campaigns.length; cIdx++) {
       var camp = campaigns[cIdx]
       var campId = camp.id
       var campNome = camp.getString('nome')
       var publicoTipo = camp.getString('tipo_publico')
       var freqDias = camp.getInt('frequencia_dias') || 20
       var cicloPassos = camp.get('ciclo_passos') || []
+      if (!Array.isArray(cicloPassos) || cicloPassos.length === 0) continue
 
-      if (!Array.isArray(cicloPassos) || cicloPassos.length === 0) {
-        continue
+      var ofertaStep = null
+      for (var csIdx = 0; csIdx < cicloPassos.length; csIdx++) {
+        var st = cicloPassos[csIdx]
+        if ((st.tipo || 'educativo') === 'oferta' && !ofertaStep) ofertaStep = st
       }
 
       for (var clIdx = 0; clIdx < allClients.length; clIdx++) {
+        if (lot.length >= lotSize) break outer
+
         var client = allClients[clIdx]
         var clientId = client.id
-        var clientEmail = client.getString('email')
-        var clientName = client.getString('name')
+        var clientEmail = (client.getString('email') || '').trim()
+        var clientName = (client.getString('name') || '').trim()
+        if (!clientEmail) continue
 
-        if (!clientEmail || !clientEmail.trim()) {
-          continue
-        }
-
-        // Buscar apólices do cliente
         var clientPolicies = []
         for (var pIdx = 0; pIdx < allPolicies.length; pIdx++) {
           if (allPolicies[pIdx].getString('client') === clientId) {
@@ -86,7 +133,6 @@ routerAdd(
           }
         }
 
-        // Avaliar elegibilidade do cliente para o público da campanha
         var isEligible = false
         var activePolicies = []
         var hasAuto = false
@@ -104,35 +150,25 @@ routerAdd(
           ).toLowerCase()
           var isAtiva = pStatus === 'Ativa'
 
-          if (isAtiva) {
-            activePolicies.push(p)
-          }
-
+          if (isAtiva) activePolicies.push(p)
           if (
-            ramo.indexOf('auto') !== -1 ||
-            ramo.indexOf('carro') !== -1 ||
-            ramo.indexOf('veic') !== -1
-          ) {
-            if (isAtiva) {
-              hasAuto = true
-            }
-          }
+            isAtiva &&
+            (ramo.indexOf('auto') !== -1 ||
+              ramo.indexOf('carro') !== -1 ||
+              ramo.indexOf('veic') !== -1)
+          )
+            hasAuto = true
           if (
-            ramo.indexOf('residenc') !== -1 ||
-            ramo.indexOf('casa') !== -1 ||
-            ramo.indexOf('lar') !== -1
-          ) {
-            if (isAtiva) hasResidencial = true
-          }
-          if (ramo.indexOf('vida') !== -1) {
-            if (isAtiva) hasVida = true
-          }
+            isAtiva &&
+            (ramo.indexOf('residenc') !== -1 ||
+              ramo.indexOf('casa') !== -1 ||
+              ramo.indexOf('lar') !== -1)
+          )
+            hasResidencial = true
+          if (isAtiva && ramo.indexOf('vida') !== -1) hasVida = true
 
-          // Apólices "Não renovável" (consórcio, viagem, saúde) não entram
-          // como renovações próximas em campanhas.
           if (p.getBool('nao_renovavel')) continue
 
-          // Checar renovações próximas (próximos 45 dias)
           var endDateStr = p.getString('end_date') || p.getString('renewal_date') || ''
           if (endDateStr) {
             var rawDate = endDateStr.split('T')[0].split(' ')[0]
@@ -147,16 +183,12 @@ routerAdd(
         }
 
         if (publicoTipo === 'MONO_AUTO') {
-          // Cliente monoproduto de Auto: possui Auto ativo e NÃO possui Residencial ativo
           isEligible = hasAuto && !hasResidencial
         } else if (publicoTipo === 'RENOVACOES_PROXIMAS') {
           isEligible = upcomingRenewals.length > 0
         } else if (publicoTipo === 'ENDOSSOS_RECENTES') {
-          // Checar se cliente possui endosso nos últimos 60 dias
           for (var edIdx = 0; edIdx < allEndorsements.length; edIdx++) {
-            var ed = allEndorsements[edIdx]
-            // Comparar por apólice vinculada ao cliente
-            var edPolId = ed.getString('policy')
+            var edPolId = allEndorsements[edIdx].getString('policy')
             for (var cpIdx = 0; cpIdx < clientPolicies.length; cpIdx++) {
               if (clientPolicies[cpIdx].id === edPolId) {
                 isEligible = true
@@ -170,12 +202,9 @@ routerAdd(
         } else if (publicoTipo === 'GERAL_CARTEIRA') {
           isEligible = true
         }
+        if (!isEligible) continue
 
-        if (!isEligible) {
-          continue
-        }
-
-        // Checar se já existe na fila (em aprovação, aprovado ou espera)
+        // Anti-repetição: já existe item ativo na fila para este cliente×campanha?
         var inQueue = null
         try {
           inQueue = $app.findFirstRecordByFilter(
@@ -187,13 +216,12 @@ routerAdd(
               "' && (status = 'AGUARDANDO_APROVACAO' || status = 'APROVADO' || status = 'ESGOTAMENTO_ESPERA')",
           )
         } catch (_) {}
-
         if (inQueue) {
           skippedCount++
           continue
         }
 
-        // Consultar histórico de envios para este cliente nesta campanha
+        // Anti-repetição: frequência mínima desde o último envio
         var previousLogs = []
         try {
           previousLogs = $app.findRecordsByFilter(
@@ -209,10 +237,8 @@ routerAdd(
           )
         } catch (_) {}
 
-        // Verificar intervalo mínimo de dias desde o último envio para respeitar a frequência configurada
         if (previousLogs.length > 0) {
-          var lastLog = previousLogs[0]
-          var lastDateStr = (lastLog.getString('data_envio') || '').split('T')[0]
+          var lastDateStr = (previousLogs[0].getString('data_envio') || '').split('T')[0]
           if (lastDateStr) {
             var lastD = new Date(lastDateStr + 'T00:00:00')
             var elapsedDays = Math.floor(
@@ -220,39 +246,48 @@ routerAdd(
             )
             if (elapsedDays < freqDias) {
               skippedCount++
-              continue // Cliente já contatado recentemente dentro do ciclo da frequência
+              continue
             }
           }
         }
 
-        // Determinar o próximo passo do ciclo (ordem 1, 2, 3...)
+        // ---- FOCO EM VENDAS: produto que o cliente NÃO possui ----
+        var produtoFaltante = ''
+        if (!hasResidencial) produtoFaltante = 'Residencial'
+        else if (!hasVida) produtoFaltante = 'Vida'
+
+        var nextPasso = null
         var sentPassos = []
         for (var plIdx = 0; plIdx < previousLogs.length; plIdx++) {
           sentPassos.push(previousLogs[plIdx].getInt('passo_ordem'))
         }
-
-        var nextPasso = null
         for (var psIdx = 0; psIdx < cicloPassos.length; psIdx++) {
-          var step = cicloPassos[psIdx]
-          var stepOrder = step.ordem || psIdx + 1
-          if (sentPassos.indexOf(stepOrder) === -1) {
-            nextPasso = step
+          var stepX = cicloPassos[psIdx]
+          if (sentPassos.indexOf(stepX.ordem || psIdx + 1) === -1) {
+            nextPasso = stepX
             break
           }
         }
+        if (!nextPasso) nextPasso = cicloPassos[0]
 
-        // Se já completou todos os passos do ciclo, reinicia o ciclo se tiver passado mais que o dobro da frequência
-        if (!nextPasso) {
-          nextPasso = cicloPassos[0]
-        }
-
-        var passoOrdem = nextPasso.ordem || 1
         var tipoMsg = nextPasso.tipo || 'educativo'
         var tema = nextPasso.tema || 'Dica exclusiva CRED10MIX'
         var objetivo = nextPasso.objetivo || ''
+        var passoOrdem = nextPasso.ordem || 1
 
-        // SNAPSHOT de dados reais para o agente redigir (SEM modelo/placa do veículo - use termos genéricos como "seu seguro de automóvel")
-        var clientFirstName = (clientName || 'Cliente').trim().split(' ')[0]
+        // Educativo vira EXCEÇÃO: se há produto a oferecer e a campanha tem passo de oferta,
+        // a mensagem é sempre OFERTA do produto faltante.
+        if (produtoFaltante && ofertaStep) {
+          tipoMsg = 'oferta'
+          tema = 'Oferta Seguro ' + produtoFaltante + ' com condição especial'
+          objetivo =
+            'Vender o Seguro ' +
+            produtoFaltante +
+            ' para o cliente, destacando benefícios, 10% de desconto exclusivo e cotação pelo WhatsApp 81 98865-3534 com Thiago.'
+          passoOrdem = ofertaStep.ordem || passoOrdem
+        }
+
+        var clientFirstName = clientName.split(' ')[0] || 'Cliente'
         var clientSnapshot = {
           nome: clientName,
           primeiro_nome: clientFirstName,
@@ -262,43 +297,73 @@ routerAdd(
           possui_vida: hasVida,
           total_apolices: clientPolicies.length,
           renovacoes_proximas: upcomingRenewals.length,
+          produto_ofertado: tipoMsg === 'oferta' ? produtoFaltante : '',
         }
 
-        // Gerar Assunto e Corpo através do agente nativo Skip Cloud "redator-campanhas"
-        var finalSubject = ''
-        var finalBody = ''
-        var redigidoPorIA = false
+        lot.push({
+          campId: campId,
+          campNome: campNome,
+          campRec: camp,
+          clientId: clientId,
+          passoOrdem: passoOrdem,
+          tipoMsg: tipoMsg,
+          tema: tema,
+          objetivo: objetivo,
+          clientName: clientName,
+          clientFirstName: clientFirstName,
+          produtoFaltante: produtoFaltante,
+          snapshot: clientSnapshot,
+        })
+      }
+    }
 
+    // ---- Redigir (modelos prontos; IA só como exceção) e gravar já APROVADO ----
+    var preparedCount = 0
+    var aiCallsUsed = 0
+    for (var lIdx = 0; lIdx < lot.length; lIdx++) {
+      var it = lot[lIdx]
+      var finalSubject = ''
+      var finalBody = ''
+      var redigidoPorIA = false
+
+      // Performance: ofertas usam os modelos prontos (instantâneo). A IA só redige
+      // a EXCEÇÃO educativa, com orçamento pequeno por rodada — o job volta a rodar
+      // em segundos mesmo com lote cheio.
+      if (it.tipoMsg !== 'oferta' && aiCallsUsed < 5) {
         try {
+          aiCallsUsed++
+          var tipoDesc = 'Conteúdo Educativo'
           var prompt =
             'Redija um e-mail de seguros para o cliente:\n' +
             '- Nome: ' +
-            clientName +
+            it.clientName +
             ' (Primeiro nome: ' +
-            clientFirstName +
+            it.clientFirstName +
             ')\n' +
             '- Possui seguro auto: ' +
-            (hasAuto ? 'Sim' : 'Não') +
+            (it.snapshot.possui_auto ? 'Sim' : 'Não') +
             '\n' +
             '- Possui seguro residencial: ' +
-            (hasResidencial ? 'Sim' : 'Não') +
+            (it.snapshot.possui_residencial ? 'Sim' : 'Não') +
+            '\n' +
+            '- Possui seguro de vida: ' +
+            (it.snapshot.possui_vida ? 'Sim' : 'Não') +
             '\n' +
             '- Tipo de mensagem: ' +
-            tipoMsg +
-            ' (' +
-            (tipoMsg === 'oferta' ? 'Cross-sell' : 'Conteúdo Educativo') +
-            ')\n' +
+            tipoDesc +
+            '\n' +
+            '- Produto a oferecer: nenhum (educativo)\n' +
             '- Tema: ' +
-            tema +
+            it.tema +
             '\n' +
             '- Objetivo do e-mail: ' +
-            objetivo +
+            it.objetivo +
             '\n' +
             '- Campanha: ' +
-            campNome +
+            it.campNome +
             '\n\n' +
             'REGRA CRÍTICA: NÃO cite marca, modelo ou placa de veículo em hipótese alguma. Use apenas termos genéricos como "seu seguro de automóvel" ou "sua proteção veicular".\n\n' +
-            'Gere um JSON estrito com {"assunto": "...", "corpo": "..."}. Seja claro, cordial e consultivo.'
+            'Gere um JSON estrito com {"assunto": "...", "corpo": "..."}.'
 
           var agentResult = $ai.agent('redator-campanhas').chat({
             user_id: auth.id,
@@ -306,90 +371,116 @@ routerAdd(
           })
 
           if (agentResult && agentResult.content) {
-            var rawText = agentResult.content.trim()
-            // Tentar extrair JSON se o modelo colocou blocos de código
-            var cleanJson = rawText
+            var cleanJson = agentResult.content.trim()
             if (cleanJson.indexOf('```json') !== -1) {
               cleanJson = cleanJson.split('```json')[1].split('```')[0].trim()
             } else if (cleanJson.indexOf('```') !== -1) {
               cleanJson = cleanJson.split('```')[1].split('```')[0].trim()
             }
-
-            try {
-              var parsed = JSON.parse(cleanJson)
-              if (parsed.assunto && parsed.corpo) {
-                finalSubject = parsed.assunto.trim()
-                finalBody = parsed.corpo.trim()
-                redigidoPorIA = true
-              }
-            } catch (_) {}
+            var parsed = JSON.parse(cleanJson)
+            if (parsed.assunto && parsed.corpo) {
+              finalSubject = parsed.assunto.trim()
+              finalBody = parsed.corpo.trim()
+              redigidoPorIA = true
+            }
           }
         } catch (aiErr) {
           $app.logger().warn('redator-campanhas agent fallback to template', 'err', String(aiErr))
         }
-
-        // Fallback robusto pré-escrito caso IA falhe ou não responda
-        if (!finalSubject || !finalBody) {
-          if (tipoMsg === 'oferta') {
-            finalSubject =
-              clientFirstName +
-              ', garanta a proteção da sua residência com 10% de desconto exclusivo'
-            finalBody =
-              'Olá, ' +
-              clientFirstName +
-              '!\n\n' +
-              'Sabemos o quanto você preza pela tranquilidade e segurança do seu seguro de automóvel com a CRED10MIX.\n\n' +
-              'Que tal estender essa tranquilidade para a proteção da sua casa? O Seguro Residencial CRED10MIX protege o seu lar com coberturas completas contra incêndio, roubo/furto e assistências 24h emergenciais (chaveiro, eletricista, encanador e conserto de eletrodomésticos).\n\n' +
-              'Como você já é nosso cliente parceiro de seguro auto, você pode garantir a contratação agora com 10% de desconto especial exclusivo!\n\n' +
-              'Para aproveitar a condição e solicitar a sua cotação rápida, chame diretamente no WhatsApp 81 98865-3534 com Thiago.\n\n' +
-              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)'
-          } else {
-            finalSubject = clientFirstName + ': ' + tema
-            finalBody =
-              'Olá, ' +
-              clientFirstName +
-              '!\n\n' +
-              'Na CRED10MIX, nosso compromisso é garantir sua máxima tranquilidade. Por isso, preparamos uma orientação rápida e muito importante sobre o seu seguro:\n\n' +
-              '📌 ' +
-              tema +
-              '\n\n' +
-              (objetivo ||
-                'Mantenha os canais de socorro salvos no seu telefone e conte sempre conosco em qualquer emergência.') +
-              '\n\n' +
-              'Qualquer dúvida sobre as coberturas da sua proteção veicular, estamos sempre ao seu lado!\n\n' +
-              'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros'
-          }
-        }
-
-        // Criar item na fila de aprovação
-        var queueItem = new Record(queueCol)
-        queueItem.set('campanha', campId)
-        queueItem.set('client', clientId)
-        queueItem.set('passo_ordem', passoOrdem)
-        queueItem.set('tipo_mensagem', tipoMsg)
-        queueItem.set('tema', tema)
-        queueItem.set('assunto', finalSubject)
-        queueItem.set('corpo', finalBody)
-        queueItem.set('status', 'AGUARDANDO_APROVACAO')
-        queueItem.set('data_programada', nowDateStr)
-        queueItem.set('prioridade', tipoMsg === 'oferta' ? 2 : 1)
-        queueItem.set('tentativas', 0)
-        queueItem.set('dados_cliente_snapshot', clientSnapshot)
-        queueItem.set('redigido_por_ia', redigidoPorIA)
-        $app.save(queueItem)
-
-        preparedCount++
       }
 
-      // Atualizar total preparados na campanha
-      camp.set('total_preparados', (camp.getInt('total_preparados') || 0) + preparedCount)
-      $app.save(camp)
+      if (!finalSubject || !finalBody) {
+        if (it.tipoMsg === 'oferta' && it.produtoFaltante === 'Vida') {
+          finalSubject =
+            it.clientFirstName + ', proteja quem você ama com Seguro de Vida e 10% de desconto'
+          finalBody =
+            'Olá, ' +
+            it.clientFirstName +
+            '!\n\n' +
+            'Você já confia na CRED10MIX com a proteção do seu patrimônio. Que tal estender essa proteção para quem você ama?\n\n' +
+            'O Seguro de Vida CRED10MIX garante amparo financeiro para a sua família em qualquer imprevisto, com coberturas de morte natural e acidental, assistências 24h e opção de assistência funeral.\n\n' +
+            'Como você já é nosso cliente, você garante a contratação agora com 10% de desconto especial exclusivo!\n\n' +
+            'Para solicitar a sua cotação rápida, chame diretamente no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+            'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)'
+        } else if (it.tipoMsg === 'oferta') {
+          finalSubject =
+            it.clientFirstName +
+            ', garanta a proteção da sua residência com 10% de desconto exclusivo'
+          finalBody =
+            'Olá, ' +
+            it.clientFirstName +
+            '!\n\n' +
+            'Sabemos o quanto você preza pela tranquilidade e segurança do seu seguro de automóvel com a CRED10MIX.\n\n' +
+            'Que tal estender essa tranquilidade para a proteção da sua casa? O Seguro Residencial CRED10MIX protege o seu lar com coberturas completas contra incêndio, roubo/furto e assistências 24h emergenciais (chaveiro, eletricista, encanador e conserto de eletrodomésticos).\n\n' +
+            'Como você já é nosso cliente parceiro de seguro auto, você pode garantir a contratação agora com 10% de desconto especial exclusivo!\n\n' +
+            'Para aproveitar a condição e solicitar a sua cotação rápida, chame diretamente no WhatsApp 81 98865-3534 com Thiago.\n\n' +
+            'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros\nWhatsApp: 81 98865-3534 (Thiago)'
+        } else {
+          finalSubject = it.clientFirstName + ': ' + it.tema
+          finalBody =
+            'Olá, ' +
+            it.clientFirstName +
+            '!\n\n' +
+            'Na CRED10MIX, nosso compromisso é garantir sua máxima tranquilidade. Por isso, preparamos uma orientação rápida e muito importante sobre o seu seguro:\n\n' +
+            '📌 ' +
+            it.tema +
+            '\n\n' +
+            (it.objetivo ||
+              'Mantenha os canais de socorro salvos no seu telefone e conte sempre conosco em qualquer emergência.') +
+            '\n\n' +
+            'Qualquer dúvida sobre as coberturas da sua proteção veicular, estamos sempre ao seu lado! WhatsApp: 81 98865-3534 (Thiago)\n\n' +
+            'Atenciosamente,\nEquipe CRED10MIX Corretora de Seguros'
+        }
+      }
+
+      var queueItem = new Record(queueCol)
+      queueItem.set('campanha', it.campId)
+      queueItem.set('client', it.clientId)
+      queueItem.set('passo_ordem', it.passoOrdem)
+      queueItem.set('tipo_mensagem', it.tipoMsg)
+      queueItem.set('tema', it.tema)
+      queueItem.set('assunto', finalSubject)
+      queueItem.set('corpo', finalBody)
+      queueItem.set('status', 'APROVADO')
+      queueItem.set('data_programada', nowDateStr)
+      queueItem.set('prioridade', it.tipoMsg === 'oferta' ? 2 : 1)
+      queueItem.set('tentativas', 0)
+      queueItem.set('dados_cliente_snapshot', it.snapshot)
+      queueItem.set('redigido_por_ia', redigidoPorIA)
+      $app.save(queueItem)
+
+      preparedCount++
+      it.campRec.set('total_preparados', (it.campRec.getInt('total_preparados') || 0) + 1)
+      $app.save(it.campRec)
+    }
+
+    // ---- DISPARO AUTOMÁTICO via campaign-dispatch-queue ----
+    var sentCount = 0
+    try {
+      var dispatchRes = $http.send({
+        url: $app.settings().meta.appUrl + '/backend/v1/campaigns/dispatch-queue',
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + auth.getToken(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+        timeout: 60,
+      })
+      if (dispatchRes.json && typeof dispatchRes.json.sent === 'number') {
+        sentCount = dispatchRes.json.sent
+      } else if (dispatchRes.json && typeof dispatchRes.json.sent_count === 'number') {
+        sentCount = dispatchRes.json.sent_count
+      }
+    } catch (dErr) {
+      $app.logger().warn('dispatch-queue call after prepare failed', 'err', String(dErr))
     }
 
     return e.json(200, {
       success: true,
-      message: 'Fila de campanhas preparada com sucesso.',
+      message: 'Fila do dia preparada e disparada automaticamente (modo automático).',
       prepared_count: preparedCount,
+      sent_count: sentCount,
       skipped_count: skippedCount,
     })
   },
