@@ -2,7 +2,6 @@ import { useState } from 'react'
 import {
   Sparkles,
   CheckCircle,
-  XCircle,
   Clock,
   Send,
   Eye,
@@ -16,13 +15,7 @@ import {
   UserCheck,
 } from 'lucide-react'
 import { CampaignAutomation, CampaignQueueItem, CampaignSendLog } from '@/services/campaigns'
-import {
-  approveQueueItem,
-  rejectQueueItem,
-  approveAllQueueItems,
-  dispatchCampaignQueue,
-  prepareCampaignDaily,
-} from '@/services/campaigns'
+import { dispatchCampaignQueue, prepareCampaignDaily } from '@/services/campaigns'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -42,25 +35,15 @@ interface Props {
   queue: CampaignQueueItem[]
   logs: CampaignSendLog[]
   onRefresh: () => void
-  onApproveAllDirect?: () => Promise<void>
-  approvingAllExternal?: boolean
 }
 
-export function AutomacaoCampanhasTab({
-  campaigns,
-  queue,
-  logs,
-  onRefresh,
-  onApproveAllDirect,
-  approvingAllExternal,
-}: Props) {
+export function AutomacaoCampanhasTab({ campaigns, queue, logs, onRefresh }: Props) {
   const { toast } = useToast()
   const [subTab, setSubTab] = useState<
     'fila' | 'campanhas' | 'banco' | 'historico' | 'programacao'
   >('fila')
   const [preparing, setPreparing] = useState(false)
   const [dispatching, setDispatching] = useState(false)
-  const [approvingAll, setApprovingAll] = useState(false)
   const [selectedItem, setSelectedItem] = useState<CampaignQueueItem | null>(null)
   const [statusFilter, setStatusFilter] = useState<string>('todos')
 
@@ -81,16 +64,16 @@ export function AutomacaoCampanhasTab({
   const monthlyPercent = Math.min(100, Math.round((monthlySentCount / monthlyCap) * 100))
   const isNearMonthlyCap = monthlySentCount >= 2700
 
-  // Contadores da Fila
-  const aguardandoAprovacao = queue.filter((q) => q.status === 'AGUARDANDO_APROVACAO')
-  const aprovadosParaDisparo = queue.filter(
-    (q) => q.status === 'APROVADO' || q.status === 'ESGOTAMENTO_ESPERA',
-  )
+  // Contadores da Fila — modo AUTOMÁTICO: APROVADO = agendado p/ o próximo disparo;
+  // ESGOTAMENTO_ESPERA = fila de amanhã (vai primeiro); nada depende de aprovação manual.
+  const agendados = queue.filter((q) => q.status === 'APROVADO')
   const emEsperaEsgotamento = queue.filter((q) => q.status === 'ESGOTAMENTO_ESPERA')
+  const filaAtiva = [...agendados, ...emEsperaEsgotamento]
+  const enfileiradosLegado = queue.filter((q) => q.status === 'AGUARDANDO_APROVACAO')
 
   const scrollToQueue = () => {
     setSubTab('fila')
-    setStatusFilter('AGUARDANDO')
+    setStatusFilter('AGENDADOS')
     const el = document.getElementById('secao-fila-aprovacao')
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -98,11 +81,10 @@ export function AutomacaoCampanhasTab({
   }
 
   const filteredQueue = queue.filter((item) => {
-    if (statusFilter === 'AGUARDANDO') return item.status === 'AGUARDANDO_APROVACAO'
-    if (statusFilter === 'APROVADO')
+    if (statusFilter === 'AGENDADOS')
       return item.status === 'APROVADO' || item.status === 'ESGOTAMENTO_ESPERA'
     if (statusFilter === 'ENVIADO') return item.status === 'ENVIADO'
-    if (statusFilter === 'REJEITADO') return item.status === 'REJEITADO'
+    if (statusFilter === 'FALHOU') return item.status === 'FALHOU'
     return true
   })
 
@@ -113,7 +95,7 @@ export function AutomacaoCampanhasTab({
       if (res.success) {
         toast({
           title: 'Rotina de preparação concluída!',
-          description: `${res.prepared_count} novo(s) e-mail(s) redigidos e colocados na fila de aprovação. (${res.skipped_count} já contatados ou em espera).`,
+          description: `${res.prepared_count} novo(s) e-mail(s) preparados e agendados para o próximo disparo. (${res.skipped_count} já contatados ou em espera).`,
         })
         onRefresh()
       } else {
@@ -133,60 +115,6 @@ export function AutomacaoCampanhasTab({
       setPreparing(false)
     }
   }
-
-  const handleApprove = async (item: CampaignQueueItem) => {
-    try {
-      await approveQueueItem(item.id)
-      toast({ title: 'E-mail aprovado para disparo!' })
-      if (selectedItem?.id === item.id) {
-        setSelectedItem(null)
-      }
-      onRefresh()
-    } catch (err: any) {
-      toast({ title: 'Erro ao aprovar', description: err.message, variant: 'destructive' })
-    }
-  }
-
-  const handleReject = async (item: CampaignQueueItem) => {
-    try {
-      await rejectQueueItem(item.id)
-      toast({ title: 'E-mail rejeitado.', description: 'Não será enviado ao cliente.' })
-      if (selectedItem?.id === item.id) {
-        setSelectedItem(null)
-      }
-      onRefresh()
-    } catch (err: any) {
-      toast({ title: 'Erro ao rejeitar', description: err.message, variant: 'destructive' })
-    }
-  }
-
-  const handleApproveAll = async () => {
-    if (aguardandoAprovacao.length === 0) return
-    if (onApproveAllDirect) {
-      await onApproveAllDirect()
-      return
-    }
-    setApprovingAll(true)
-    try {
-      const ids = aguardandoAprovacao.map((q) => q.id)
-      const count = await approveAllQueueItems(ids)
-      toast({
-        title: 'Lote aprovado com sucesso!',
-        description: `${count} e-mail(s) aprovado(s) e prontos para o disparo respeitando o teto de envio.`,
-      })
-      onRefresh()
-    } catch (err: any) {
-      toast({
-        title: 'Erro na aprovação em lote',
-        description: err.message,
-        variant: 'destructive',
-      })
-    } finally {
-      setApprovingAll(false)
-    }
-  }
-
-  const isApprovingAllActive = approvingAll || !!approvingAllExternal
 
   const handleDispatchQueue = async () => {
     setDispatching(true)
@@ -218,77 +146,6 @@ export function AutomacaoCampanhasTab({
 
   return (
     <div className="space-y-6">
-      {/* AVISO VISUAL GRANDE: Fila de Aprovação Pendente (impossível de ignorar) */}
-      {aguardandoAprovacao.length > 0 && (
-        <div
-          role="alert"
-          aria-live="polite"
-          className="relative overflow-hidden rounded-xl border-2 border-amber-400 bg-gradient-to-r from-amber-500/15 via-amber-50 to-orange-50/40 p-5 shadow-md transition-all animate-in fade-in slide-in-from-top-2 duration-300"
-        >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white shadow-sm ring-4 ring-amber-200">
-                <AlertTriangle className="h-6 w-6 text-white stroke-[2.5]" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-base font-bold text-amber-950 tracking-tight flex items-center gap-2">
-                    Há {aguardandoAprovacao.length}{' '}
-                    {aguardandoAprovacao.length === 1 ? 'e-mail aguardando' : 'e-mails aguardando'}{' '}
-                    sua aprovação
-                  </h3>
-                  <Badge className="bg-amber-600 text-white hover:bg-amber-700 text-xs font-semibold px-2">
-                    Ação necessária
-                  </Badge>
-                </div>
-                <p className="text-xs sm:text-sm font-medium text-amber-900 leading-snug">
-                  <strong className="underline decoration-amber-500 underline-offset-2">
-                    Nada será enviado até você aprovar.
-                  </strong>{' '}
-                  A rotina diária redigiu as mensagens personalizadas com dados reais dos segurados,
-                  mas o envio é semiautomático e exige sua validação para sair da fila.
-                </p>
-                <p className="text-[11px] text-amber-800/90 flex items-center gap-1.5 pt-0.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-amber-700 shrink-0" />
-                  <span>
-                    Respeita automaticamente os tetos de 100/dia e 3.000/mês através da fila de
-                    esgotamento prioritária.
-                  </span>
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 pt-2 lg:pt-0 shrink-0">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={scrollToQueue}
-                className="bg-white hover:bg-amber-50 border-amber-300 text-amber-950 font-semibold text-xs h-9 shadow-xs"
-              >
-                <Eye className="w-3.5 h-3.5 mr-1.5 text-amber-700" />
-                Revisar na Fila ({aguardandoAprovacao.length})
-              </Button>
-
-              <Button
-                type="button"
-                size="sm"
-                onClick={handleApproveAll}
-                disabled={isApprovingAllActive}
-                className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs h-9 px-4 shadow-sm hover:shadow"
-              >
-                {isApprovingAllActive ? (
-                  <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-                ) : (
-                  <CheckCircle className="w-3.5 h-3.5 mr-1.5" />
-                )}
-                Aprovar Todos ({aguardandoAprovacao.length})
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* BARRA SUPERIOR: Painel de Controle de Tetos (100/dia e 3.000/mês) e Fila de Esgotamento */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <Card className="bg-gradient-to-br from-blue-50 to-indigo-50/40 border-blue-200 shadow-sm">
@@ -349,22 +206,18 @@ export function AutomacaoCampanhasTab({
           </CardContent>
         </Card>
 
-        <Card className="bg-gradient-to-br from-amber-50 to-orange-50/40 border-amber-200 shadow-sm">
+        <Card className="bg-gradient-to-br from-emerald-50 to-teal-50/40 border-emerald-200 shadow-sm">
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-amber-900">Fila de Aprovação</span>
-              <Badge className="bg-amber-500 text-white text-[10px]">
-                {aguardandoAprovacao.length} pendente(s)
-              </Badge>
+              <span className="text-xs font-semibold text-emerald-900">Agendados</span>
+              <Badge className="bg-emerald-600 text-white text-[10px]">Próximo disparo</Badge>
             </div>
             <div className="mt-2 flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-amber-950">
-                {aguardandoAprovacao.length}
-              </span>
-              <span className="text-xs text-slate-500">prontos para revisão</span>
+              <span className="text-2xl font-bold text-emerald-950">{agendados.length}</span>
+              <span className="text-xs text-slate-500">prontos p/ enviar</span>
             </div>
             <p className="text-[11px] text-slate-600 mt-2">
-              IA redige com dados reais; você aprova com 1 clique.
+              Enviados automaticamente pela rotina diária (06:00 BRT), sem aprovação manual.
             </p>
           </CardContent>
         </Card>
@@ -395,11 +248,12 @@ export function AutomacaoCampanhasTab({
         <div className="space-y-0.5">
           <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
             <Sparkles className="w-4 h-4 text-blue-600" />
-            Automação de E-mail Marketing e Vendas (Agente Skip Cloud + Rotina Diária)
+            Automação de E-mail Marketing e Vendas (Disparo Automático)
           </h2>
           <p className="text-xs text-slate-500">
-            Ciclo estruturado (Educativo → Oferta Cross-sell) com intervalo inteligente para não
-            repetir mensagens e não incomodar clientes recentes.
+            A rotina diária redige, agenda e envia sozinha — foco em oferta de venda (cross-sell)
+            dos produtos que o cliente ainda não tem. Você acompanha tudo aqui, sem precisar
+            aprovar.
           </p>
         </div>
 
@@ -419,27 +273,10 @@ export function AutomacaoCampanhasTab({
             Preparar Fila Diária Agora
           </Button>
 
-          {aguardandoAprovacao.length > 0 && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleApproveAll}
-              disabled={isApprovingAllActive}
-              className="text-xs bg-amber-500 text-white border-amber-600 hover:bg-amber-600 font-semibold shadow-xs"
-            >
-              {isApprovingAllActive ? (
-                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
-              ) : (
-                <CheckCircle className="w-3.5 h-3.5 mr-1.5" />
-              )}
-              Aprovar Todos ({aguardandoAprovacao.length})
-            </Button>
-          )}
-
           <Button
             size="sm"
             onClick={handleDispatchQueue}
-            disabled={dispatching || aprovadosParaDisparo.length === 0}
+            disabled={dispatching || filaAtiva.length === 0}
             className="text-xs bg-blue-600 hover:bg-blue-700 text-white font-semibold"
           >
             {dispatching ? (
@@ -447,7 +284,7 @@ export function AutomacaoCampanhasTab({
             ) : (
               <Send className="w-3.5 h-3.5 mr-1.5" />
             )}
-            Disparar Fila Aprovada ({aprovadosParaDisparo.length})
+            Disparar Fila Agora ({filaAtiva.length})
           </Button>
         </div>
       </div>
@@ -464,7 +301,7 @@ export function AutomacaoCampanhasTab({
           }`}
         >
           <Clock className="w-3.5 h-3.5" />
-          Fila de Aprovação e Envio ({queue.length})
+          Fila de Envio ({queue.length})
         </button>
 
         <button
@@ -520,7 +357,7 @@ export function AutomacaoCampanhasTab({
         </button>
       </div>
 
-      {/* SUB-ABA 1: FILA DE APROVAÇÃO */}
+      {/* SUB-ABA 1: FILA DE ENVIO AUTOMÁTICA */}
       {subTab === 'fila' && (
         <div id="secao-fila-aprovacao" className="space-y-4 scroll-mt-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -535,20 +372,12 @@ export function AutomacaoCampanhasTab({
                 Todos ({queue.length})
               </Button>
               <Button
-                variant={statusFilter === 'AGUARDANDO' ? 'default' : 'ghost'}
+                variant={statusFilter === 'AGENDADOS' ? 'default' : 'ghost'}
                 size="sm"
                 className="h-7 text-xs"
-                onClick={() => setStatusFilter('AGUARDANDO')}
+                onClick={() => setStatusFilter('AGENDADOS')}
               >
-                Aguardando ({aguardandoAprovacao.length})
-              </Button>
-              <Button
-                variant={statusFilter === 'APROVADO' ? 'default' : 'ghost'}
-                size="sm"
-                className="h-7 text-xs"
-                onClick={() => setStatusFilter('APROVADO')}
-              >
-                Aprovados/Espera ({aprovadosParaDisparo.length})
+                Agendados/Fila ({filaAtiva.length})
               </Button>
               <Button
                 variant={statusFilter === 'ENVIADO' ? 'default' : 'ghost'}
@@ -558,10 +387,18 @@ export function AutomacaoCampanhasTab({
               >
                 Enviados
               </Button>
+              <Button
+                variant={statusFilter === 'FALHOU' ? 'default' : 'ghost'}
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => setStatusFilter('FALHOU')}
+              >
+                Erros
+              </Button>
             </div>
             <p className="text-[11px] text-slate-500">
-              Modo Fila de Aprovação (semiautomático): você tem controle total antes do disparo
-              definitivo.
+              Modo Automático: o que está aqui sai sozinho no próximo disparo — sem aprovação
+              manual.
             </p>
           </div>
 
@@ -572,7 +409,7 @@ export function AutomacaoCampanhasTab({
                   <tr>
                     <th className="p-3">Destinatário</th>
                     <th className="p-3">Campanha & Ciclo</th>
-                    <th className="p-3">Assunto Redigido</th>
+                    <th className="p-3">Assunto</th>
                     <th className="p-3">Tipo & Dados</th>
                     <th className="p-3">Status</th>
                     <th className="p-3 text-right">Ações</th>
@@ -596,10 +433,8 @@ export function AutomacaoCampanhasTab({
                     </tr>
                   ) : (
                     filteredQueue.map((item) => {
-                      const isWaiting = item.status === 'AGUARDANDO_APROVACAO'
-                      const isApproved = item.status === 'APROVADO'
-                      const isOverflow = item.status === 'ESGOTAMENTO_ESPERA'
-                      const isSent = item.status === 'ENVIADO'
+                      const isScheduled =
+                        item.status === 'APROVADO' || item.status === 'ESGOTAMENTO_ESPERA'
                       const clientName =
                         item.expand?.client?.name || item.dados_cliente_snapshot?.nome || 'Cliente'
                       const clientEmail =
@@ -608,7 +443,7 @@ export function AutomacaoCampanhasTab({
                       return (
                         <tr
                           key={item.id}
-                          className={`hover:bg-slate-50 ${isWaiting ? 'bg-amber-50/20' : ''}`}
+                          className={`hover:bg-slate-50 ${isScheduled ? 'bg-slate-50/50' : ''}`}
                         >
                           <td className="p-3">
                             <p className="font-semibold text-slate-900">{clientName}</p>
@@ -658,29 +493,19 @@ export function AutomacaoCampanhasTab({
                             )}
                           </td>
                           <td className="p-3">
-                            {isWaiting && (
-                              <Badge className="bg-amber-500 text-white text-[10px]">
-                                Aguardando Aprovação
-                              </Badge>
-                            )}
-                            {isApproved && (
+                            {item.status === 'APROVADO' && (
                               <Badge className="bg-emerald-600 text-white text-[10px]">
-                                Aprovado (Pronto)
+                                Agendado p/ próximo disparo
                               </Badge>
                             )}
-                            {isOverflow && (
+                            {item.status === 'ESGOTAMENTO_ESPERA' && (
                               <Badge className="bg-purple-600 text-white text-[10px]">
-                                Fila de Espera (Amanhã)
+                                Fila de Amanhã (prioridade)
                               </Badge>
                             )}
-                            {isSent && (
+                            {item.status === 'ENVIADO' && (
                               <Badge className="bg-slate-400 text-white text-[10px]">
                                 Enviado em {formatDateDisplay(item.data_envio || '')}
-                              </Badge>
-                            )}
-                            {item.status === 'REJEITADO' && (
-                              <Badge variant="outline" className="text-red-600 border-red-200">
-                                Rejeitado
                               </Badge>
                             )}
                             {item.status === 'FALHOU' && (
@@ -688,40 +513,15 @@ export function AutomacaoCampanhasTab({
                             )}
                           </td>
                           <td className="p-3 text-right">
-                            <div className="flex items-center justify-end gap-1">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 text-xs text-blue-600 hover:text-blue-700"
-                                onClick={() => setSelectedItem(item)}
-                                title="Visualizar mensagem completa"
-                              >
-                                <Eye className="w-3.5 h-3.5 mr-1" /> Ver
-                              </Button>
-
-                              {isWaiting && (
-                                <>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-7 text-xs text-emerald-600 hover:bg-emerald-50"
-                                    onClick={() => handleApprove(item)}
-                                    title="Aprovar com 1 clique"
-                                  >
-                                    <CheckCircle className="w-3.5 h-3.5 mr-1" /> Aprovar
-                                  </Button>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-7 text-xs text-red-600 hover:bg-red-50"
-                                    onClick={() => handleReject(item)}
-                                    title="Rejeitar envio"
-                                  >
-                                    <XCircle className="w-3.5 h-3.5" />
-                                  </Button>
-                                </>
-                              )}
-                            </div>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 text-xs text-blue-600 hover:text-blue-700"
+                              onClick={() => setSelectedItem(item)}
+                              title="Visualizar mensagem completa"
+                            >
+                              <Eye className="w-3.5 h-3.5 mr-1" /> Ver
+                            </Button>
                           </td>
                         </tr>
                       )
@@ -731,6 +531,23 @@ export function AutomacaoCampanhasTab({
               </table>
             </div>
           </Card>
+
+          {enfileiradosLegado.length > 0 && (
+            <Card className="border-blue-200 bg-blue-50/40 shadow-sm">
+              <CardContent className="p-4 text-xs text-blue-900">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-blue-600" />
+                  {enfileiradosLegado.length} e-mail(s) do modo antigo (aprovação) aguardam a
+                  migração automática para a fila de amanhã.
+                </p>
+                <p className="mt-1 text-[11px] text-blue-800/90">
+                  A migração roda uma única vez no backend e os move para &quot;Fila de
+                  Amanhã&quot;, preservando o controle anti-repetição por cliente×campanha×data. Até
+                  lá, nada deles é enviado nem apagado.
+                </p>
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
 
@@ -791,7 +608,8 @@ export function AutomacaoCampanhasTab({
                         </span>
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        Ciclo: {passos.length} passos alternados (Educativo & Ofertas)
+                        Ciclo: {passos.length} passos com foco em ofertas (cross-sell) e educativo
+                        só como exceção.
                       </p>
                     </div>
 
@@ -843,8 +661,8 @@ export function AutomacaoCampanhasTab({
               Banco de Mensagens Educativas & Ofertas de Cross-Sell
             </h3>
             <p className="text-xs text-slate-500">
-              Conteúdos pré-formatados que o agente Skip Cloud utiliza como base de conhecimento e
-              personaliza com os dados reais de cada segurado.
+              Conteúdos pré-formatados que a rotina utiliza como base de conhecimento e personaliza
+              com os dados reais de cada segurado.
             </p>
           </div>
 
@@ -996,27 +814,28 @@ export function AutomacaoCampanhasTab({
                   </div>
                   <p className="text-[11px] text-slate-600">
                     Todos os dias às <strong>06:00 (horário de Brasília)</strong>, a rotina do
-                    backend analisa sua base inteira de clientes e apólices.
+                    backend analisa sua base e seleciona o lote do dia (no teto de 100).
                   </p>
                 </div>
 
                 <div className="p-3 bg-slate-50 border rounded-lg space-y-1">
                   <div className="flex items-center gap-1.5 text-purple-700 font-bold">
-                    <span>2.</span> Agente IA Redige Personalizado
+                    <span>2.</span> Foco em Vendas (Cross-sell)
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    O agente <strong>redator-campanhas</strong> redige cada e-mail com os dados do
-                    cliente, veículo segurado, oferta com 10% de desconto e WhatsApp do Thiago.
+                    Cada e-mail oferece um <strong>produto que o cliente ainda não tem</strong> (tem
+                    Auto → Residencial; tem Auto+Residencial → Vida), com 10% de desconto e a
+                    cotação pelo WhatsApp do Thiago. Educativo só como exceção.
                   </p>
                 </div>
 
                 <div className="p-3 bg-slate-50 border rounded-lg space-y-1">
                   <div className="flex items-center gap-1.5 text-emerald-700 font-bold">
-                    <span>3.</span> Fila de Aprovação Segura
+                    <span>3.</span> Envio 100% Automático
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    Os e-mails entram na fila para você revisar e aprovar com 1 clique (individual
-                    ou &quot;Aprovar Todos&quot;), respeitando o teto de 100/dia e 3.000/mês.
+                    Nada depende de aprovação: a rotina redige, agenda e{' '}
+                    <strong>dispara sozinha</strong>, respeitando os tetos de 100/dia e 3.000/mês.
                   </p>
                 </div>
               </div>
@@ -1039,7 +858,7 @@ export function AutomacaoCampanhasTab({
                     da campanha.
                   </li>
                   <li>
-                    <strong>Fila de esgotamento:</strong> Se houver mais de 100 e-mails aprovados em
+                    <strong>Fila de esgotamento:</strong> Se houver mais de 100 e-mails agendados em
                     um dia, os excedentes não são perdidos: vão em primeiro lugar no dia seguinte.
                   </li>
                 </ul>
@@ -1049,7 +868,7 @@ export function AutomacaoCampanhasTab({
         </div>
       )}
 
-      {/* MODAL DE VISUALIZAÇÃO E APROVAÇÃO INDIVIDUAL */}
+      {/* MODAL DE VISUALIZAÇÃO */}
       <Dialog open={!!selectedItem} onOpenChange={(open) => !open && setSelectedItem(null)}>
         <DialogContent className="max-w-xl">
           <DialogHeader>
@@ -1124,28 +943,10 @@ export function AutomacaoCampanhasTab({
             </div>
           )}
 
-          <DialogFooter className="flex items-center justify-between sm:justify-between w-full">
+          <DialogFooter>
             <Button variant="outline" size="sm" onClick={() => setSelectedItem(null)}>
               Fechar
             </Button>
-            {selectedItem?.status === 'AGUARDANDO_APROVACAO' && (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => selectedItem && handleReject(selectedItem)}
-                >
-                  <XCircle className="w-3.5 h-3.5 mr-1" /> Rejeitar
-                </Button>
-                <Button
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white"
-                  size="sm"
-                  onClick={() => selectedItem && handleApprove(selectedItem)}
-                >
-                  <CheckCircle className="w-3.5 h-3.5 mr-1" /> Aprovar Agora
-                </Button>
-              </div>
-            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
