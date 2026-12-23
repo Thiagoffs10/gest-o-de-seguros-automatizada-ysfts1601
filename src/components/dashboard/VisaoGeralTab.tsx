@@ -14,6 +14,7 @@ import {
   periodoPadrao,
 } from '@/lib/dashboard-periodo'
 import { PeriodoProducaoFiltro } from '@/components/dashboard/PeriodoProducaoFiltro'
+import { ResumoPeriodo } from '@/components/dashboard/ResumoPeriodo'
 
 interface VisaoGeralTabProps {
   clients: Client[]
@@ -267,6 +268,9 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
           </div>
         </Card>
       </div>
+
+      {/* Resumo do período (mês específico ou ano inteiro): quebra por produto e seguradora */}
+      <ResumoPeriodo policies={apolicesCard} periodo={periodo} formatValue={formatValue} />
     </div>
   )
 }
