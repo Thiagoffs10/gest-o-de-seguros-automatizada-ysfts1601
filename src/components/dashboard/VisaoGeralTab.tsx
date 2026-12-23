@@ -63,6 +63,9 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
   const vendasPorMes = serieVendas.buckets
   const totalVendas12m = vendasPorMes.reduce((s, b) => s + b.count, 0)
   const tituloPeriodo = descricaoPeriodo(periodo)
+  // No modo "Ano + mês" o gráfico diário não ajuda na análise (feedback do usuário):
+  // a leitura do mês fica no card "Resumo do período", então o gráfico fica de fora.
+  const mostrarGraficoVendas = serieVendas.granularidade !== 'dia'
 
   const premioCarteira = useMemo(
     () => activePolicies.reduce((s, p) => s + (p.premium_amount || 0), 0),
@@ -209,22 +212,21 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
             </div>
             <PeriodoProducaoFiltro periodo={periodo} onChange={setPeriodo} />
           </div>
-          <div className="h-64">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={vendasPorMes} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                <XAxis dataKey="label" stroke="#64748b" fontSize={11} />
-                <YAxis stroke="#64748b" fontSize={11} allowDecimals={false} />
-                <Tooltip
-                  formatter={(value: number | string) => [`${value} apólice(s)`, 'Emitidas']}
-                  labelFormatter={(label: string) =>
-                    serieVendas.granularidade === 'dia' ? `Dia ${label}` : `Mês: ${label}`
-                  }
-                />
-                <Bar dataKey="count" fill="#2563eb" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {mostrarGraficoVendas && (
+            <div className="h-64">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={vendasPorMes} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                  <XAxis dataKey="label" stroke="#64748b" fontSize={11} />
+                  <YAxis stroke="#64748b" fontSize={11} allowDecimals={false} />
+                  <Tooltip
+                    formatter={(value: number | string) => [`${value} apólice(s)`, 'Emitidas']}
+                  />
+                  <Bar dataKey="count" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </Card>
 
         <Card className="p-4 shadow-sm">
