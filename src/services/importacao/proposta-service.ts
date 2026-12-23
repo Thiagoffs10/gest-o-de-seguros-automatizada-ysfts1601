@@ -4,6 +4,8 @@
  * - Executa o parser determinístico por seguradora.
  * - Detecta cliente existente por CPF ou Nome + Placa para evitar duplicidades.
  * - Detecta apólice / proposta duplicada (mesmo nº de proposta ou placa com vigência sobreposta).
+ * - EXCEÇÃO: a placa padrão de carro zero ("SAC0800") nunca é duplicidade —
+ *   vários carros zero legítimos coexistem com ela (ver src/lib/placa-padrao.ts).
  */
 
 import pb from '@/lib/pocketbase/client'
@@ -13,6 +15,7 @@ import { Client, Policy, Seguradora } from '@/types'
 import { getClients } from '../clients'
 import { getPolicies } from '../policies'
 import { criarSistemaAlerta } from './sistema-alertas'
+import { isPlacaPadraoZeroKm } from '@/lib/placa-padrao'
 
 export interface PropostaImportadaConferida {
   proposta: PropostaExtraida
@@ -127,7 +130,13 @@ export async function extrairPropostaDeArquivoPdf(
   }
 
   // Se não achou por CPF, tenta por Nome exato + Placa
-  if (!clienteExistente && proposta.segurado.nome && proposta.veiculo.placa) {
+  // Placa padrão de carro zero (SAC0800) não identifica cliente: é igual para todos os carros zero.
+  if (
+    !clienteExistente &&
+    proposta.segurado.nome &&
+    proposta.veiculo.placa &&
+    !isPlacaPadraoZeroKm(proposta.veiculo.placa)
+  ) {
     const matchPlaca = await getPolicies(`placa = "${proposta.veiculo.placa}"`)
     if (matchPlaca && matchPlaca.length > 0) {
       const polComPlaca = matchPlaca[0]
@@ -156,8 +165,14 @@ export async function extrairPropostaDeArquivoPdf(
     }
   }
 
-  if (!apoliceDuplicada && proposta.veiculo.placa && proposta.vigenciaInicio) {
+  if (
+    !apoliceDuplicada &&
+    proposta.veiculo.placa &&
+    proposta.vigenciaInicio &&
+    !isPlacaPadraoZeroKm(proposta.veiculo.placa)
+  ) {
     // Mesma placa com vigências sobrepostas na mesma seguradora
+    // (a placa padrão de carro zero é ignorada aqui — ela se repete entre carros zero)
     const existingPlaca = await getPolicies(
       `placa = "${proposta.veiculo.placa}" && status = "Ativa"`,
     )
@@ -228,7 +243,12 @@ export async function extrairPropostaDeArquivoPdf(
     }
 
     // 2. Se não achou por número mas tem a placa do veículo
-    if (!renovacaoPolicyCorrespondente && proposta.veiculo.placa) {
+    //    (placa padrão de carro zero não serve para vincular renovação — ela se repete)
+    if (
+      !renovacaoPolicyCorrespondente &&
+      proposta.veiculo.placa &&
+      !isPlacaPadraoZeroKm(proposta.veiculo.placa)
+    ) {
       try {
         const prevsPlaca = await pb.collection('policies').getFullList<Policy>({
           filter: `placa = "${proposta.veiculo.placa}"`,
