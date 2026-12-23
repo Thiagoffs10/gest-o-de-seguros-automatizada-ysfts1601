@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Users, FileCheck, Target, BarChart3, TrendingUp } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
@@ -7,8 +7,13 @@ import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Client, Policy } from '@/types'
 import { apoliceEhDaOferta, computeOportunidadeCarteira } from '@/lib/cross-sell-ofertas'
-
-const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
+import {
+  PeriodoSelecionado,
+  contarProducaoPorPeriodo,
+  descricaoPeriodo,
+  periodoPadrao,
+} from '@/lib/dashboard-periodo'
+import { PeriodoProducaoFiltro } from '@/components/dashboard/PeriodoProducaoFiltro'
 
 interface VisaoGeralTabProps {
   clients: Client[]
@@ -46,26 +51,17 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
       .sort((a, b) => b.count - a.count)
   }, [policies])
 
-  /** Análise de vendas: apólices emitidas por mês de início de vigência — últimos 12 meses */
-  const vendasPorMes = useMemo(() => {
-    const hoje = new Date()
-    const buckets: { key: string; label: string; count: number }[] = []
-    for (let i = 11; i >= 0; i--) {
-      const d = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1)
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-      buckets.push({ key, label: MESES[d.getMonth()], count: 0 })
-    }
-    const byKey = new Map(buckets.map((b) => [b.key, b]))
-    for (const p of policies) {
-      const raw = (p.start_date || '').split('T')[0].split(' ')[0]
-      if (!raw) continue
-      const bucket = byKey.get(raw.slice(0, 7))
-      if (bucket) bucket.count++
-    }
-    return buckets
-  }, [policies])
+  // Período da produção (vendas): padrão = últimos 12 meses. Consórcio fica fora, como no card de total.
+  const [periodo, setPeriodo] = useState<PeriodoSelecionado>(() => periodoPadrao())
 
+  /** Vendas por início de vigência no período selecionado (mês, ano ou dia do mês) */
+  const serieVendas = useMemo(
+    () => contarProducaoPorPeriodo(apolicesCard, periodo),
+    [apolicesCard, periodo],
+  )
+  const vendasPorMes = serieVendas.buckets
   const totalVendas12m = vendasPorMes.reduce((s, b) => s + b.count, 0)
+  const tituloPeriodo = descricaoPeriodo(periodo)
 
   const premioCarteira = useMemo(
     () => activePolicies.reduce((s, p) => s + (p.premium_amount || 0), 0),
@@ -196,14 +192,21 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
       {/* Gráficos */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="p-4 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
-              <TrendingUp className="w-5 h-5 text-blue-600" />
-              Vendas por Mês (últimos 12 meses)
-            </h3>
-            <span className="text-xs text-slate-500">
-              {totalVendas12m} apólice(s) · início de vigência
-            </span>
+          <div className="flex flex-col gap-3 mb-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                <TrendingUp className="w-5 h-5 text-blue-600" />
+                {periodo.modo === 'ultimos12'
+                  ? 'Vendas por Mês (últimos 12 meses)'
+                  : serieVendas.granularidade === 'dia'
+                    ? `Vendas por Dia · ${tituloPeriodo}`
+                    : `Vendas por Mês · ${tituloPeriodo}`}
+              </h3>
+              <span className="text-xs text-slate-500">
+                {totalVendas12m} apólice(s) · início de vigência
+              </span>
+            </div>
+            <PeriodoProducaoFiltro periodo={periodo} onChange={setPeriodo} />
           </div>
           <div className="h-64">
             <ResponsiveContainer width="100%" height="100%">
@@ -213,7 +216,9 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
                 <YAxis stroke="#64748b" fontSize={11} allowDecimals={false} />
                 <Tooltip
                   formatter={(value: number | string) => [`${value} apólice(s)`, 'Emitidas']}
-                  labelFormatter={(label: string) => `Mês: ${label}`}
+                  labelFormatter={(label: string) =>
+                    serieVendas.granularidade === 'dia' ? `Dia ${label}` : `Mês: ${label}`
+                  }
                 />
                 <Bar dataKey="count" fill="#2563eb" radius={[4, 4, 0, 0]} />
               </BarChart>
