@@ -2,17 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { VisaoGeralTab } from '@/components/dashboard/VisaoGeralTab'
 import { PainelAlertasTab } from '@/components/dashboard/PainelAlertasTab'
-import { Client, Policy, Seguradora } from '@/types'
+import { Client, Policy } from '@/types'
 import { getClients } from '@/services/clients'
 import { getPolicies } from '@/services/policies'
-import { getSeguradoras } from '@/services/seguradoras'
 import { formatCurrency } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 
 export default function Dashboard() {
   const [clients, setClients] = useState<Client[]>([])
   const [policies, setPolicies] = useState<Policy[]>([])
-  const [seguradoras, setSeguradoras] = useState<Seguradora[]>([])
   const [loading, setLoading] = useState(true)
 
   const { toast } = useToast()
@@ -20,14 +18,9 @@ export default function Dashboard() {
   const carregar = useCallback(async () => {
     setLoading(true)
     try {
-      const [clientsData, policiesData, seguradorasData] = await Promise.all([
-        getClients(),
-        getPolicies(),
-        getSeguradoras(),
-      ])
+      const [clientsData, policiesData] = await Promise.all([getClients(), getPolicies()])
       setClients(clientsData)
       setPolicies(policiesData)
-      setSeguradoras(seguradorasData)
     } catch (err) {
       console.error('Erro ao carregar dados do dashboard:', err)
       toast({
@@ -62,7 +55,6 @@ export default function Dashboard() {
           <VisaoGeralTab
             clients={clients}
             policies={policies}
-            seguradoras={seguradoras}
             loading={loading}
             formatValue={formatValue}
           />
