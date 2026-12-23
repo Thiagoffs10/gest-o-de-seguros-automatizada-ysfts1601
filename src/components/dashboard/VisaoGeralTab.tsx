@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Client, Policy } from '@/types'
-import { computeOportunidadeCarteira } from '@/lib/cross-sell-ofertas'
+import { apoliceEhDaOferta, computeOportunidadeCarteira } from '@/lib/cross-sell-ofertas'
 
 const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
 
@@ -18,7 +18,16 @@ interface VisaoGeralTabProps {
 }
 
 export function VisaoGeralTab({ clients, policies, loading, formatValue }: VisaoGeralTabProps) {
-  const activePolicies = useMemo(() => policies.filter((p) => p.status === 'Ativa'), [policies])
+  // Consórcio é financiamento (cota), não apólice de vigência anual — fica fora do card
+  // "Total de Apólices" (decisão do usuário). Os demais cards/gráficos não mudam.
+  const apolicesCard = useMemo(
+    () => policies.filter((p) => !apoliceEhDaOferta(p, 'consorcio')),
+    [policies],
+  )
+  const activePolicies = useMemo(
+    () => apolicesCard.filter((p) => p.status === 'Ativa'),
+    [apolicesCard],
+  )
 
   const oportunidades = useMemo(
     () => computeOportunidadeCarteira(clients, policies),
@@ -110,7 +119,7 @@ export function VisaoGeralTab({ clients, policies, loading, formatValue }: Visao
               <FileCheck className="w-5 h-5 text-emerald-600" />
             </CardHeader>
             <CardContent>
-              <div className="text-2xl font-bold text-slate-900">{policies.length}</div>
+              <div className="text-2xl font-bold text-slate-900">{apolicesCard.length}</div>
               <p className="text-xs text-slate-500 mt-1">
                 {activePolicies.length} ativa(s) · Prêmio {formatValue(premioCarteira)} · Ver
                 apólices →
